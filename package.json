@@ -1,0 +1,22 @@
+{
+  "name": "@cartographai/mcp-server-codegraph",
+  "version": "0.2.0",
+  "description": "MCP server for graph representation of a codebase",
+  "license": "MIT",
+  "keywords": ["agents", "llm", "model-context-protocol"],
+  "type": "module",
+  "bin": {
+    "mcp-server-codegraph": "dist/index.js"
+  },
+  "files": ["dist"],
+  "devDependencies": {
+    "@types/bun": "latest",
+    "tsup": "^8.3.6"
+  },
+  "peerDependencies": {
+    "typescript": "^5.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.5.0"
+  }
+}
