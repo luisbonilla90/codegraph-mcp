@@ -1,22 +1,35 @@
 {
   "name": "@cartographai/mcp-server-codegraph",
-  "version": "0.2.0",
-  "description": "MCP server for graph representation of a codebase",
+  "version": "0.2.0-hardened.1",
+  "description": "MCP server for graph representation of a codebase (hardened: no runtime network, verified binary, sandboxed)",
   "license": "MIT",
-  "keywords": ["agents", "llm", "model-context-protocol"],
+  "keywords": [
+    "agents",
+    "llm",
+    "model-context-protocol"
+  ],
   "type": "module",
   "bin": {
     "mcp-server-codegraph": "dist/index.js"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "devDependencies": {
-    "@types/bun": "latest",
-    "tsup": "^8.3.6"
-  },
-  "peerDependencies": {
-    "typescript": "^5.0.0"
+    "tsup": "8.3.6",
+    "typescript": "5.7.3",
+    "@types/node": "22.10.7"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.5.0"
+    "@modelcontextprotocol/sdk": "1.5.0",
+    "zod": "3.24.2",
+    "zod-to-json-schema": "3.24.1"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

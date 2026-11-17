@@ -1,27 +1,33 @@
 #!/usr/bin/env node
+/**
+ * mcp-server-codegraph (hardened fork)
+ *
+ * Privacy / security changes vs. upstream:
+ *  - NO network access at runtime: the `graph` binary is never downloaded by the server.
+ *    It must be installed once (scripts/install-binary.sh) and is verified by SHA-256
+ *    before every execution. Mismatch => refuse to run.
+ *  - The binary is executed with execFile (no shell) => no command injection via paths.
+ *  - On macOS the binary runs inside sandbox-exec with network denied and file writes
+ *    restricted to the index directory (disable with CODEGRAPH_SANDBOX=0).
+ *  - The index is stored OUTSIDE the repository (~/.codegraph/indexes, mode 0600),
+ *    so it can never be committed by accident.
+ *  - Minimal environment passed to the binary (no tokens/secrets from your shell env).
+ */
 
-import { exec } from "node:child_process";
-import { createWriteStream, readFileSync } from "node:fs";
-import { chmod, mkdir } from "node:fs/promises";
-import https from "node:https";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import { join, normalize, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, ToolSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
-const BINARY_URL = "https://github.com/CartographAI/graph/releases/download/v0.1.0/graph";
-const BINARY_PATH = "./bin/graph";
-
-// Command line argument parsing
-const args = process.argv.slice(2);
-if (args.length !== 1) {
-  console.error("Usage: mcp-server-codegraph <directory>");
-  process.exit(1);
-}
+// SHA-256 of https://github.com/CartographAI/graph/releases/download/v0.1.0/graph
+// (Mach-O arm64), verified 2026-11-17. Override only if you build/verify your own binary.
+const PINNED_BINARY_SHA256 = "bb6048a639c39a8f83cf8be5b5744289229843e7d39b7bffa04f4501ab9f1c8d";
 
 function expandHome(filepath: string): string {
   if (filepath.startsWith("~/") || filepath === "~") {
@@ -30,61 +36,96 @@ function expandHome(filepath: string): string {
   return filepath;
 }
 
+// ---------- configuration ----------
+const args = process.argv.slice(2);
+if (args.length !== 1) {
+  console.error("Usage: mcp-server-codegraph <directory>");
+  process.exit(1);
+}
+
 const directory = normalize(resolve(expandHome(args[0])));
+const CODEGRAPH_HOME = normalize(resolve(expandHome(process.env.CODEGRAPH_HOME ?? "~/.codegraph")));
+const BINARY_PATH = normalize(resolve(expandHome(process.env.CODEGRAPH_BINARY ?? join(CODEGRAPH_HOME, "bin", "graph"))));
+const EXPECTED_SHA256 = (process.env.CODEGRAPH_BINARY_SHA256 ?? PINNED_BINARY_SHA256).toLowerCase();
+const INDEX_DIR = join(CODEGRAPH_HOME, "indexes");
+const USE_SANDBOX = process.platform === "darwin" && process.env.CODEGRAPH_SANDBOX !== "0";
+const INDEX_TIMEOUT_MS = 10 * 60 * 1000;
 
-// Function to download the binary
-async function downloadBinary() {
-  try {
-    // Create bin directory if it doesn't exist
-    await mkdir("./bin", { recursive: true });
+// One index file per repo, named by hash of the absolute path (doesn't leak the path in the filename).
+const indexPath = join(INDEX_DIR, `${createHash("sha256").update(directory).digest("hex").slice(0, 32)}.json`);
 
-    // Download the binary
-    await new Promise<void>((resolve, reject) => {
-      https
-        .get(BINARY_URL, (response) => {
-          if (response.statusCode === 302 || response.statusCode === 301) {
-            const redirectLocation = response.headers.location;
-
-            if (!redirectLocation) {
-              reject(new Error("redirect location is missing"));
-              return;
-            }
-            // Handle redirect
-            https
-              .get(redirectLocation, async (redirectedResponse) => {
-                const fileStream = createWriteStream(BINARY_PATH);
-                await pipeline(redirectedResponse, fileStream);
-                resolve();
-              })
-              .on("error", reject);
-          } else {
-            const fileStream = createWriteStream(BINARY_PATH);
-            pipeline(response, fileStream).then(resolve).catch(reject);
-          }
-        })
-        .on("error", reject);
-    });
-
-    // Make the binary executable
-    await chmod(BINARY_PATH, 0o755);
-    console.error("Binary downloaded and made executable successfully");
-  } catch (error) {
-    console.error("Error downloading binary:", error);
-    throw error;
+// ---------- binary verification ----------
+function verifyBinary(): void {
+  if (!existsSync(BINARY_PATH)) {
+    throw new Error(
+      `graph binary not found at ${BINARY_PATH}. Install it once with scripts/install-binary.sh (no runtime downloads).`,
+    );
+  }
+  const st = statSync(BINARY_PATH);
+  if (!st.isFile()) throw new Error(`${BINARY_PATH} is not a regular file`);
+  if (st.mode & 0o022) {
+    throw new Error(`${BINARY_PATH} is group/world-writable; refusing to run (chmod 755 it).`);
+  }
+  const actual = createHash("sha256").update(readFileSync(BINARY_PATH)).digest("hex");
+  if (actual !== EXPECTED_SHA256) {
+    throw new Error(`graph binary SHA-256 mismatch. expected ${EXPECTED_SHA256}, got ${actual}. Refusing to run.`);
   }
 }
 
-const server = new Server(
-  {
-    name: "mcp-server-codegraph",
-    version: "0.1.0",
-  },
-  {
-    capabilities: {
-      tools: {},
-    },
-  },
-);
+function sbplString(s: string): string {
+  return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function sandboxProfile(): string {
+  return [
+    "(version 1)",
+    "(allow default)",
+    "(deny network*)",
+    "(deny file-write*)",
+    `(allow file-write* (subpath ${sbplString(INDEX_DIR)}) (literal "/dev/null"))`,
+  ].join("\n");
+}
+
+function runIndexer(outFile: string): Promise<{ stdout: string; stderr: string }> {
+  verifyBinary();
+  const file = USE_SANDBOX ? "/usr/bin/sandbox-exec" : BINARY_PATH;
+  const argv = USE_SANDBOX ? ["-p", sandboxProfile(), BINARY_PATH, directory, outFile] : [directory, outFile];
+  return new Promise((res, rej) => {
+    execFile(
+      file,
+      argv,
+      {
+        cwd: INDEX_DIR,
+        env: { PATH: "/usr/bin:/bin", HOME: CODEGRAPH_HOME, LANG: "C" },
+        timeout: INDEX_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        if (error) rej(new Error(`indexer failed: ${error.message}\nstderr: ${String(stderr).slice(0, 4000)}`));
+        else res({ stdout: String(stdout), stderr: String(stderr) });
+      },
+    );
+  });
+}
+
+// ---------- graph loading ----------
+// biome-ignore lint/suspicious/noExplicitAny: graph format is defined by the external binary
+type Graph = { nodes: any[]; links: any[] };
+
+function loadGraph(): Graph {
+  if (!existsSync(indexPath)) {
+    throw new Error("Index not found. Run the `index` tool first.");
+  }
+  const graph = JSON.parse(readFileSync(indexPath, "utf-8"));
+  if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.links)) {
+    throw new Error("Index file is malformed. Re-run the `index` tool.");
+  }
+  return graph;
+}
+
+// ---------- MCP server ----------
+const server = new Server({ name: "mcp-server-codegraph", version: "0.2.0-hardened" }, { capabilities: { tools: {} } });
 
 const ListFileEntitiesArgsSchema = z.object({
   path: z.string().describe("relative path of the file"),
@@ -98,218 +139,121 @@ const ListEntityRelationshipsArgsSchema = z.object({
 const ToolInputSchema = ToolSchema.shape.inputSchema;
 type ToolInput = z.infer<typeof ToolInputSchema>;
 
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  return {
-    tools: [
-      {
-        name: "index",
-        description: "Indexes the codebase to create a graph of entities and relationships.",
-        inputSchema: {
-          type: "object",
-          properties: {},
-          required: [],
-          additionalProperties: false,
-        },
-      },
-      {
-        name: "list_file_entities",
-        description:
-          "Provides a list of all entities within a specified file. Returns a list of entities, including their names, types (e.g., Function, Class, Import), and locations (start and end lines). Use this to explore the contents of a file.",
-        inputSchema: zodToJsonSchema(ListFileEntitiesArgsSchema) as ToolInput,
-      },
-      {
-        name: "list_entity_relationships",
-        description:
-          "Lists the relationships (Calls, Inheritance, Implementations) of a specify entity. Returns details about the related entities (source and target) and the type of relationship. Use this to understand how an entity interacts with other parts of the code.",
-        inputSchema: zodToJsonSchema(ListEntityRelationshipsArgsSchema) as ToolInput,
-      },
-    ],
-  };
-});
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: [
+    {
+      name: "index",
+      description: "Indexes the codebase to create a graph of entities and relationships.",
+      inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    },
+    {
+      name: "list_file_entities",
+      description:
+        "Provides a list of all entities within a specified file. Returns a list of entities, including their names, types (e.g., Function, Class, Import), and locations (start and end lines). Use this to explore the contents of a file.",
+      inputSchema: zodToJsonSchema(ListFileEntitiesArgsSchema) as ToolInput,
+    },
+    {
+      name: "list_entity_relationships",
+      description:
+        "Lists the relationships (Calls, Inheritance, Implementations) of a specify entity. Returns details about the related entities (source and target) and the type of relationship. Use this to understand how an entity interacts with other parts of the code.",
+      inputSchema: zodToJsonSchema(ListEntityRelationshipsArgsSchema) as ToolInput,
+    },
+  ],
+}));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
-    const { name, arguments: args } = request.params;
+    const { name, arguments: toolArgs } = request.params;
 
     switch (name) {
       case "index": {
-        const { stdout, stderr } = await new Promise<{
-          stdout: string;
-          stderr: string;
-        }>((resolve, reject) => {
-          exec(`${BINARY_PATH} ${directory} ${join(directory, "index.json")}`, (error, stdout, stderr) => {
-            if (error) {
-              reject({ error, stdout, stderr });
-            } else {
-              resolve({ stdout, stderr });
-            }
-          });
-        });
-
-        return {
-          content: [{ type: "text", text: `stdout: ${stdout}\nstderr: ${stderr}` }],
-        };
+        mkdirSync(INDEX_DIR, { recursive: true, mode: 0o700 });
+        const tmp = `${indexPath}.${process.pid}.tmp`;
+        try {
+          const { stdout, stderr } = await runIndexer(tmp);
+          chmodSync(tmp, 0o600);
+          renameSync(tmp, indexPath);
+          return { content: [{ type: "text", text: `Indexed.\nstdout: ${stdout}\nstderr: ${stderr}` }] };
+        } finally {
+          if (existsSync(tmp)) unlinkSync(tmp);
+        }
       }
+
       case "list_file_entities": {
-        const parsedArgs = ListFileEntitiesArgsSchema.safeParse(args);
-        if (!parsedArgs.success) {
-          throw new Error(`Invalid arguments for list_file_entities: ${parsedArgs.error}`);
-        }
-        const filename = parsedArgs.data.path;
-        const indexPath = join(directory, "index.json");
-        const graph = JSON.parse(readFileSync(indexPath, "utf-8"));
+        const parsed = ListFileEntitiesArgsSchema.safeParse(toolArgs);
+        if (!parsed.success) throw new Error(`Invalid arguments for list_file_entities: ${parsed.error}`);
+        const filename = parsed.data.path;
+        const graph = loadGraph();
+        const byId = new Map(graph.nodes.map((n) => [n.id, n]));
 
-        // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-        const fileNode = graph.nodes.find((node: any) => node.type === "File" && node.name === filename);
-
+        const fileNode = graph.nodes.find((n) => n.type === "File" && n.name === filename);
         if (!fileNode) {
-          return {
-            content: [{ type: "text", text: `File not found: ${filename}` }],
-            isError: true,
-          };
+          return { content: [{ type: "text", text: `File not found: ${filename}` }], isError: true };
         }
 
-        // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-        const getEntitiesRecursively = (nodeId: string, graph: any) => {
-          // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-          const node = graph.nodes.find((n: any) => n.id === nodeId);
+        const entities = (fileNode.data?.children ?? [])
+          .map((id: string) => byId.get(id))
+          .filter((n: { name?: string } | undefined) => n?.name)
+          // biome-ignore lint/suspicious/noExplicitAny: external format
+          .map((n: any) => ({ name: n.name, type: n.type, start: n.data?.start, end: n.data?.end }));
 
-          if (!node) {
-            console.warn(`Node with ID ${nodeId} not found in graph.`);
-            return null;
-          }
-
-          const entity = {
-            name: node.name,
-            type: node.type,
-            start: node.data.start,
-            end: node.data.end,
-          };
-
-          return entity;
-        };
-
-        const entities = fileNode.data.children
-          .map((childId: string) => getEntitiesRecursively(childId, graph))
-          // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-          .filter((entity: any) => entity.name);
-
-        return {
-          content: [{ type: "text", text: JSON.stringify(entities, null, 2) }],
-        };
+        return { content: [{ type: "text", text: JSON.stringify(entities, null, 2) }] };
       }
+
       case "list_entity_relationships": {
-        const parsedArgs = ListEntityRelationshipsArgsSchema.safeParse(args);
-        if (!parsedArgs.success) {
-          throw new Error(`Invalid arguments for list_entity_relationships: ${parsedArgs.error}`);
-        }
-        const filename = parsedArgs.data.path;
-        const entity_name = parsedArgs.data.name;
-        const indexPath = join(directory, "index.json");
-        const graph = JSON.parse(readFileSync(indexPath, "utf-8"));
+        const parsed = ListEntityRelationshipsArgsSchema.safeParse(toolArgs);
+        if (!parsed.success) throw new Error(`Invalid arguments for list_entity_relationships: ${parsed.error}`);
+        const { path: filename, name: entityName } = parsed.data;
+        const graph = loadGraph();
+        const byId = new Map(graph.nodes.map((n) => [n.id, n]));
 
-        // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-        const fileNode = graph.nodes.find((node: any) => node.type === "File" && node.name === filename);
-
+        const fileNode = graph.nodes.find((n) => n.type === "File" && n.name === filename);
         if (!fileNode) {
-          return {
-            content: [{ type: "text", text: `File not found: ${filename}` }],
-            isError: true,
-          };
+          return { content: [{ type: "text", text: `File not found: ${filename}` }], isError: true };
         }
-
-        // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-        const entityNode = graph.nodes.find((node: any) => {
-          return node.name === entity_name && node.file_id === fileNode.id;
-        });
+        const entityNode = graph.nodes.find((n) => n.name === entityName && n.file_id === fileNode.id);
         if (!entityNode) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Entity not found: ${entity_name}} in ${filename}`,
-              },
-            ],
-            isError: true,
-          };
+          return { content: [{ type: "text", text: `Entity not found: ${entityName} in ${filename}` }], isError: true };
         }
 
         const relationships = graph.links
-          // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-          .filter((link: any) => link.source_id === entityNode.id || link.target_id === entityNode.id)
-          // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-          .map((link: any) => {
-            // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-            const sourceNode = graph.nodes.find((node: any) => node.id === link.source_id);
-            // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-            const targetNode = graph.nodes.find((node: any) => node.id === link.target_id);
-            // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-            const sourceFileNode = graph.nodes.find((node: any) => node.id === sourceNode.file_id);
-            // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-            const targetFileNode = graph.nodes.find((node: any) => node.id === targetNode.file_id);
-
-            if (!sourceNode || !targetNode) {
-              console.warn(`Source or target node not found for link: ${JSON.stringify(link)}`);
-              return null;
-            }
-
+          .filter((l) => l.source_id === entityNode.id || l.target_id === entityNode.id)
+          .map((l) => {
+            const s = byId.get(l.source_id);
+            const t = byId.get(l.target_id);
+            if (!s || !t) return null;
             return {
-              type: link.type,
-              source: {
-                name: sourceNode.name,
-                type: sourceNode.type,
-                start: sourceNode.data.start,
-                end: sourceNode.data.end,
-                file: sourceFileNode.name,
-              },
-              target: {
-                name: targetNode.name,
-                type: targetNode.type,
-                start: targetNode.data.start,
-                end: targetNode.data.end,
-                file: targetFileNode.name,
-              },
-              data: link.data,
+              type: l.type,
+              source: { name: s.name, type: s.type, start: s.data?.start, end: s.data?.end, file: byId.get(s.file_id)?.name },
+              target: { name: t.name, type: t.type, start: t.data?.start, end: t.data?.end, file: byId.get(t.file_id)?.name },
+              data: l.data,
             };
           })
-          // biome-ignore lint/suspicious/noExplicitAny: types are temporary
-          .filter((rel: any) => rel !== null); // Remove null entries;
+          .filter((r) => r !== null);
 
-        return {
-          content: [{ type: "text", text: JSON.stringify(relationships, null, 2) }],
-        };
+        return { content: [{ type: "text", text: JSON.stringify(relationships, null, 2) }] };
       }
+
       default:
-        return {
-          content: [{ type: "text", text: `Unknown tool: ${name}` }],
-          isError: true,
-        };
+        return { content: [{ type: "text", text: `Unknown tool: ${name}` }], isError: true };
     }
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    return {
-      content: [{ type: "text", text: `Error: ${errorMessage}` }],
-      isError: true,
-    };
+    const msg = error instanceof Error ? error.message : String(error);
+    return { content: [{ type: "text", text: `Error: ${msg}` }], isError: true };
   }
 });
 
-// Start server
 async function runServer() {
-  try {
-    await downloadBinary();
-
-    const transport = new StdioServerTransport();
-    await server.connect(transport);
-    console.error("MCP Server CodeGraph running on stdio");
-    console.error("directory:", directory);
-  } catch (error) {
-    console.error("Error during server setup:", error);
-    process.exit(1);
+  if (!existsSync(directory) || !statSync(directory).isDirectory()) {
+    throw new Error(`Not a directory: ${directory}`);
   }
+  verifyBinary(); // fail fast; no download, no network
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error(`MCP Server CodeGraph (hardened) on stdio. sandbox=${USE_SANDBOX ? "on" : "off"}`);
 }
 
 runServer().catch((error) => {
-  console.error("Fatal error running server:", error);
+  console.error("Fatal:", error instanceof Error ? error.message : error);
   process.exit(1);
 });
