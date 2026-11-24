@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Index a repo with the hardened codegraph server, skipping directories whose
+# names start with ".". The server writes the index where it looks it up
+# ($CODEGRAPH_HOME/indexes/<hash>.json), so the path logic lives in one place.
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+  echo "Usage: index-repo <directory>" >&2
+  exit 1
+fi
+
+NODE="${CODEGRAPH_NODE:-$(command -v node || true)}"
+HOME_DIR="${CODEGRAPH_HOME:-$HOME/.codegraph}"
+PKG="$HOME_DIR/mcp-server-codegraph-hardened.tgz"
+
+if [[ -z "$NODE" || ! -x "$NODE" ]]; then
+  echo "node not found${NODE:+ at $NODE} (set CODEGRAPH_NODE)" >&2
+  exit 1
+fi
+if [[ ! -f "$PKG" ]]; then
+  echo "package not found at $PKG" >&2
+  exit 1
+fi
+
+export CODEGRAPH_HOME="$HOME_DIR"
+exec "$NODE" "$(dirname "$NODE")/npx" -y "--package=$PKG" mcp-server-codegraph --index-only "$1"
