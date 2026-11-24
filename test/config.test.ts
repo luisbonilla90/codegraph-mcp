@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import {
+  DEFAULT_INDEX_TIMEOUT_MS,
+  PINNED_BINARY_SHA256,
+  USAGE,
+  UsageError,
+  expandHome,
+  indexPathFor,
+  parseCli,
+  repoHash,
+  resolveConfig,
+} from "../src/config.ts";
+import { tempDir } from "./helpers.ts";
+
+const HOME = "/home/tester";
+
+describe("expandHome", () => {
+  test("expands ~ and ~/", () => {
+    assert.equal(expandHome("~", HOME), HOME);
+    assert.equal(expandHome("~/x/y", HOME), "/home/tester/x/y");
+  });
+  test("leaves other paths untouched", () => {
+    assert.equal(expandHome("/abs/~/x", HOME), "/abs/~/x");
+    assert.equal(expandHome("~other/x", HOME), "~other/x");
+    assert.equal(expandHome("rel", HOME), "rel");
+  });
+});
+
+describe("resolveConfig", () => {
+  test("defaults", () => {
+    const c = resolveConfig("/repo/./a/../b", {}, "darwin", HOME);
+    assert.deepEqual(c, {
+      directory: "/repo/b",
+      homeDir: "/home/tester/.codegraph",
+      binaryPath: "/home/tester/.codegraph/bin/graph",
+      expectedSha256: PINNED_BINARY_SHA256,
+      indexDir: "/home/tester/.codegraph/indexes",
+      viewsDir: "/home/tester/.codegraph/views",
+      useSandbox: true,
+      timeoutMs: DEFAULT_INDEX_TIMEOUT_MS,
+    });
+    assert.equal(DEFAULT_INDEX_TIMEOUT_MS, 600_000);
+  });
+
+  test("env overrides, ~ expansion and lowercase hash", () => {
+    const c = resolveConfig(
+      "~/code",
+      {
+        CODEGRAPH_HOME: "~/cg",
+        CODEGRAPH_BINARY: "~/bin/graph2",
+        CODEGRAPH_BINARY_SHA256: "ABCDEF",
+        CODEGRAPH_SANDBOX: "0",
+        CODEGRAPH_INDEX_TIMEOUT_MS: "1500",
+      },
+      "darwin",
+      HOME,
+    );
+    assert.equal(c.directory, "/home/tester/code");
+    assert.equal(c.homeDir, "/home/tester/cg");
+    assert.equal(c.binaryPath, "/home/tester/bin/graph2");
+    assert.equal(c.expectedSha256, "abcdef");
+    assert.equal(c.indexDir, "/home/tester/cg/indexes");
+    assert.equal(c.viewsDir, "/home/tester/cg/views");
+    assert.equal(c.useSandbox, false);
+    assert.equal(c.timeoutMs, 1500);
+  });
+
+  test("relative directory resolves against cwd", () => {
+    assert.equal(resolveConfig("some/dir", {}, "darwin", HOME).directory, join(process.cwd(), "some/dir"));
+  });
+
+  test("existing directory is canonicalized (symlinks resolved), so it maps to one index", (t) => {
+    const base = tempDir(t);
+    mkdirSync(join(base, "real"));
+    symlinkSync(join(base, "real"), join(base, "link"));
+    const viaLink = resolveConfig(join(base, "link"), {}, "darwin", HOME);
+    const viaReal = resolveConfig(join(base, "real", "..", "real"), {}, "darwin", HOME);
+    assert.equal(viaLink.directory, join(base, "real"));
+    assert.equal(indexPathFor(viaLink), indexPathFor(viaReal));
+  });
+
+  test("binary defaults to <CODEGRAPH_HOME>/bin/graph", () => {
+    assert.equal(resolveConfig("/r", { CODEGRAPH_HOME: "/cg" }, "linux", HOME).binaryPath, "/cg/bin/graph");
+  });
+
+  test("sandbox only on darwin, and only disabled by exactly '0'", () => {
+    assert.equal(resolveConfig("/r", {}, "linux", HOME).useSandbox, false);
+    assert.equal(resolveConfig("/r", { CODEGRAPH_SANDBOX: "0" }, "darwin", HOME).useSandbox, false);
+    assert.equal(resolveConfig("/r", { CODEGRAPH_SANDBOX: "false" }, "darwin", HOME).useSandbox, true);
+    assert.equal(resolveConfig("/r", { CODEGRAPH_SANDBOX: "1" }, "darwin", HOME).useSandbox, true);
+  });
+
+  for (const bad of ["0", "-1", "1.5", "abc", "", "10ms"]) {
+    test(`rejects CODEGRAPH_INDEX_TIMEOUT_MS=${JSON.stringify(bad)}`, () => {
+      assert.throws(() => resolveConfig("/r", { CODEGRAPH_INDEX_TIMEOUT_MS: bad }, "darwin", HOME), UsageError);
+    });
+  }
+});
+
+describe("parseCli", () => {
+  test("server mode", () => {
+    const cli = parseCli(["/repo"], {}, "darwin", HOME);
+    assert.equal(cli.mode, "server");
+    assert.equal(cli.config.directory, "/repo");
+  });
+
+  test("index-only with explicit output", () => {
+    const cli = parseCli(["--index-only", "/repo", "~/out.json"], {}, "darwin", HOME);
+    assert.deepEqual([cli.mode, cli.mode === "index-only" && cli.output], ["index-only", "/home/tester/out.json"]);
+  });
+
+  test("index-only without output writes to the server's index path", () => {
+    const cli = parseCli(["--index-only", "/repo"], { CODEGRAPH_HOME: "/cg" }, "darwin", HOME);
+    assert.equal(cli.mode, "index-only");
+    assert.equal(cli.mode === "index-only" && cli.output, indexPathFor(cli.config));
+  });
+
+  for (const argv of [[], ["a", "b"], ["--index-only"], ["--index-only", "a", "b", "c"], ["--help"]]) {
+    test(`usage error for ${JSON.stringify(argv)}`, () => {
+      assert.throws(
+        () => parseCli(argv, {}, "darwin", HOME),
+        (e: unknown) => e instanceof UsageError && e.message === USAGE,
+      );
+    });
+  }
+
+  test("usage text", () => {
+    assert.equal(
+      USAGE,
+      "Usage: mcp-server-codegraph <directory>\n       mcp-server-codegraph --index-only <directory> [<output.json>]",
+    );
+  });
+});
+
+describe("index path", () => {
+  test("is <indexDir>/<first 32 hex of sha256(directory)>.json", () => {
+    const expected = createHash("sha256").update("/repo").digest("hex").slice(0, 32);
+    assert.equal(repoHash("/repo"), expected);
+    assert.equal(indexPathFor({ directory: "/repo", indexDir: "/cg/indexes" }), `/cg/indexes/${expected}.json`);
+  });
+
+  test("is stable and distinct per repo (pins compatibility with existing indexes)", () => {
+    assert.equal(repoHash("/repo"), "816fc349d3faebf805d1bed70fce7e14");
+    assert.notEqual(repoHash("/repo"), repoHash("/repo2"));
+  });
+});

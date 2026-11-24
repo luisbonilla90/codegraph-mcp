@@ -63,6 +63,52 @@ npm ci && npm run build              # or use the prebuilt dist/index.js
 | `CODEGRAPH_BINARY` | `$CODEGRAPH_HOME/bin/graph` | Binary path |
 | `CODEGRAPH_BINARY_SHA256` | pinned hash of upstream v0.1.0 | Only change if you built/verified your own binary |
 | `CODEGRAPH_SANDBOX` | `1` on macOS | Set `0` to disable `sandbox-exec` |
+| `CODEGRAPH_INDEX_TIMEOUT_MS` | `600000` | Kill the indexer after this many ms |
+
+`--index-only <directory> [<output.json>]` indexes without starting the server; without an output it
+writes to the index path the server reads (`scripts/index-repo` uses this).
+
+### Indexing rules
+
+- Directories whose names start with `.` (`.git`, `.github`, `.claude`, …) are never indexed. Dot files are.
+- Symlinks are followed only when their target is inside the repo and not in a dot directory; links
+  that point outside, are broken, or form a cycle are skipped.
+- The repo path is canonicalized (symlinks resolved), so it maps to one index however it is written.
+- Tool results are sorted (by position, then name), so the same repo always gives the same output even
+  though the binary emits nodes and links in random order.
+- `list_entity_relationships` covers every entity with that name in the file (e.g. two `run` methods).
+
+## Tests
+
+```sh
+npm test                 # builds dist/, then runs every test (node:test, no extra dependencies)
+npm run test:coverage    # same, enforcing ≥98% lines, ≥97% branches, 100% functions on src/
+```
+
+Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself still runs on Node ≥ 18.
+
+| File | Layer | What it pins |
+|---|---|---|
+| `test/config.test.ts` | unit | CLI parsing, env vars, defaults, index file naming (compatible with existing indexes) |
+| `test/binary.test.ts` | unit | binary verification: missing, not a file, writable, hash mismatch |
+| `test/sandbox.test.ts` | unit | sandbox profile text and escaping |
+| `test/mirror.test.ts` | integration (fs) | which files the binary may see: dot dirs, symlinks, cycles, FIFOs, private views |
+| `test/graph.test.ts` | unit | query results, sort order, not-found errors, order-independence (50 permutations) |
+| `test/indexer.test.ts` | integration (fake binary) | index writing, atomicity, cleanup, failures, timeout, concurrency, env and sandbox isolation (real `sandbox-exec`: network and outside writes get `EPERM`) |
+| `test/server.test.ts` | MCP, in-process | tool list and schemas, exact tool output text, errors, re-indexing, determinism, concurrent calls, reads during re-index |
+| `test/cli.test.ts` | entry point, in-process | exit codes and messages for every startup path |
+| `test/e2e.test.ts` | black box | `dist/index.js` as a child process over stdio, `--index-only`, `scripts/index-repo` |
+| `test/real-binary.test.ts` | golden | results from the real pinned binary; skipped if it is not installed |
+
+`test/fixtures/fake-graph.mjs` stands in for the binary: same CLI and output format, plus switchable
+failure modes, delays, shuffled output and a probe that records env, cwd, network and write access.
+
+**For refactors** (for example, moving indexing or queries onto worker threads or processes):
+`e2e`, `server`, `cli` and `real-binary` only use the public surface (MCP tools, CLI, files on disk), so
+they must keep passing unchanged. The unit tests follow the module layout and can be adapted. The
+concurrency tests check that parallel `index` calls (same repo and different repos) all succeed, leave
+no temporary files, never mix repos, and that queries during a re-index see the old or the new index,
+never a partial one.
 
 ### What still reaches the LLM
 

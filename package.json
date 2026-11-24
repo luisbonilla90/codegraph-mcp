@@ -27,7 +27,10 @@
   },
   "scripts": {
     "build": "tsup",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "pretest": "npm run build",
+    "test": "node --test --test-timeout=60000 'test/**/*.test.ts'",
+    "test:coverage": "npm run build && node --test --test-timeout=60000 --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-lines=98 --test-coverage-branches=97 --test-coverage-functions=100 'test/**/*.test.ts'"
   },
   "engines": {
     "node": ">=18"
