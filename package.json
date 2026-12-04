@@ -17,7 +17,7 @@
   ],
   "devDependencies": {
     "@types/node": "22.10.7",
-    "tsup": "8.3.6"
+    "tsup": "9.0.0"
   },
   "dependencies": {
     "@ladybugdb/core": "0.23.1",
