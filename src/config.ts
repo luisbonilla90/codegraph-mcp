@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, join, normalize, resolve } from "node:path";
+import type { StoreConfig } from "./stores.ts";
 
 // SHA-256 of https://github.com/CartographAI/graph/releases/download/v0.1.0/graph
 // (Mach-O arm64), verified 2026-11-17. Override only if you build/verify your own binary.
@@ -27,8 +28,8 @@ export type Config = {
   repoId: string;
   /** "builtin" (in-process TypeScript-compiler indexer, default) or "binary" (pinned external `graph`). */
   indexer: IndexerKind;
-  /** Neo4j projection; undefined when no password is configured. */
-  neo4j?: Neo4jConfig;
+  /** Graph store (Neo4j or LadybugDB); undefined when none is configured (JSON index only). */
+  store?: StoreConfig;
   /** CODEGRAPH_HOME: holds bin/, indexes/ and views/. */
   homeDir: string;
   binaryPath: string;
@@ -91,6 +92,33 @@ export function resolveNeo4j(env: Record<string, string | undefined>, homeDir: s
   return { uri, user: get("NEO4J_USER") ?? "neo4j", password, database: get("NEO4J_DATABASE") ?? "neo4j" };
 }
 
+export const BACKENDS = ["neo4j", "ladybug", "none"] as const;
+
+/**
+ * Graph store from CODEGRAPH_BACKEND: "neo4j" (needs NEO4J_PASSWORD), "ladybug" (embedded,
+ * files under CODEGRAPH_LADYBUG_DIR or $CODEGRAPH_HOME/ladybug) or "none". Unset: Neo4j when a
+ * password is configured, otherwise none (JSON index only).
+ */
+export function resolveStore(
+  env: Record<string, string | undefined>,
+  homeDir: string,
+  userHome: string = homeDir,
+): StoreConfig | undefined {
+  const backend = env.CODEGRAPH_BACKEND;
+  if (backend !== undefined && !(BACKENDS as readonly string[]).includes(backend)) {
+    throw new UsageError(`CODEGRAPH_BACKEND must be one of ${BACKENDS.join(", ")}, got "${backend}"`);
+  }
+  if (backend === "none") return undefined;
+  if (backend === "ladybug") {
+    return { kind: "ladybug", dir: absolute(env.CODEGRAPH_LADYBUG_DIR ?? join(homeDir, "ladybug"), userHome) };
+  }
+  const neo4j = resolveNeo4j(env, homeDir);
+  if (!neo4j && backend === "neo4j") {
+    throw new UsageError("CODEGRAPH_BACKEND=neo4j needs NEO4J_PASSWORD (env or $CODEGRAPH_HOME/neo4j.env)");
+  }
+  return neo4j ? { kind: "neo4j", neo4j } : undefined;
+}
+
 export function expandHome(filepath: string, homedir: string): string {
   if (filepath.startsWith("~/") || filepath === "~") {
     return join(homedir, filepath.slice(1));
@@ -139,7 +167,7 @@ export function resolveConfig(
     directory,
     repoId: env.CODEGRAPH_REPO_ID || basename(directory) || "root",
     indexer,
-    neo4j: resolveNeo4j(env, homeDir),
+    store: resolveStore(env, homeDir, homedir),
     homeDir,
     binaryPath: absolute(env.CODEGRAPH_BINARY ?? join(homeDir, "bin", "graph"), homedir),
     expectedSha256: (env.CODEGRAPH_BINARY_SHA256 ?? PINNED_BINARY_SHA256).toLowerCase(),

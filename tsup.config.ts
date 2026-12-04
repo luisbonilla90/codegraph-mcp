@@ -9,8 +9,10 @@ export default defineConfig({
   format: ["esm"],
   platform: "node",
   target: "node18",
-  // Bundle ALL dependencies into dist/index.js so running the server needs no npm/npx fetch.
-  noExternal: [/.*/],
+  // Bundle all dependencies into dist/ so running the server needs no npm/npx fetch. LadybugDB
+  // is a native addon (.node): it stays in node_modules and is loaded only for that backend.
+  noExternal: [/^(?!@ladybugdb\/)/],
+  external: [/^@ladybugdb\//],
   // Bundled CommonJS dependencies (typescript, neo4j-driver) call require() for Node builtins.
   // TypeScript's ts.sys also reads __filename/__dirname.
   banner: {

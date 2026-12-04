@@ -57,7 +57,7 @@ describe("stdio server (dist/index.js)", () => {
     transport.stderr?.on("data", (chunk) => stderr.push(String(chunk)));
     t.after(() => client.close());
 
-    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.3.0-hardened" });
+    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.4.0-hardened" });
     assert.deepEqual(
       (await client.listTools()).tools.map((tool) => tool.name),
       [

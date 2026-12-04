@@ -139,6 +139,41 @@ function commonJsExportName(left: ts.Expression): string | undefined {
   return isExports || isModuleExports ? left.name.text : undefined;
 }
 
+function isModuleExports(e: ts.Expression): boolean {
+  return (
+    ts.isPropertyAccessExpression(e) &&
+    ts.isIdentifier(e.expression) &&
+    e.expression.text === "module" &&
+    e.name.text === "exports"
+  );
+}
+
+/**
+ * Identifiers exported by top-level `module.exports = name` or `module.exports = { a, b: c }`
+ * (also `exports = module.exports = …`). Shorthand properties yield their name node.
+ */
+function moduleExportsValues(sf: ts.SourceFile): ts.Identifier[] {
+  const out: ts.Identifier[] = [];
+  for (const st of sf.statements) {
+    if (!ts.isExpressionStatement(st)) continue;
+    let e: ts.Expression = st.expression;
+    let found = false;
+    while (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      found ||= isModuleExports(e.left);
+      e = e.right;
+    }
+    if (!found) continue;
+    e = unwrapExpression(e);
+    if (ts.isIdentifier(e)) out.push(e);
+    if (!ts.isObjectLiteralExpression(e)) continue;
+    for (const p of e.properties) {
+      if (ts.isShorthandPropertyAssignment(p)) out.push(p.name);
+      else if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.initializer)) out.push(p.initializer);
+    }
+  }
+  return out;
+}
+
 /** True when `node` is (the value of) a declaration indexed as its own entity. */
 function startsEntity(node: ts.Node): boolean {
   if (entityOf(node)) return true;
@@ -530,12 +565,21 @@ export function buildIndex(root: string, repoId: string): BuiltinGraph {
 
   // --- Exported flags ---
   for (const ctx of fileCtxs) {
-    const fileSym = checker.getSymbolAtLocation(ctx.sf);
-    if (!fileSym) continue;
-    for (const exp of checker.getExportsOfModule(fileSym)) {
-      const { id } = symbolTarget(exp);
+    const markExported = (sym: ts.Symbol | undefined) => {
+      const { id } = symbolTarget(sym);
       const n = id ? nodeById.get(id) : undefined;
       if (n?.data && n.file_id === ctx.id) n.data.exported = true;
+    };
+    const fileSym = checker.getSymbolAtLocation(ctx.sf);
+    for (const exp of fileSym ? checker.getExportsOfModule(fileSym) : []) markExported(exp);
+    // CommonJS `module.exports = { a, b: c }` / `module.exports = name`: the checker exposes these
+    // as a single `export=` symbol, so mark the referenced local entities explicitly.
+    for (const value of moduleExportsValues(ctx.sf)) {
+      markExported(
+        ts.isShorthandPropertyAssignment(value.parent)
+          ? checker.getShorthandAssignmentValueSymbol(value.parent)
+          : checker.getSymbolAtLocation(value),
+      );
     }
   }
 

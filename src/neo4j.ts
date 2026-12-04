@@ -1,16 +1,21 @@
 import neo4j, { type Driver } from "neo4j-driver";
 import type { Neo4jConfig } from "./config.ts";
-import type { GitHistory } from "./git.ts";
-import type { Graph, GraphNode } from "./graph.ts";
+import { type Projection, type Row, chunks, groupBy } from "./projection.ts";
+import { assertSafeReadQuery } from "./query-guard.ts";
+import {
+  CODE_EDGES,
+  type Direction,
+  type EntityRow,
+  type GraphStore,
+  type Neighbor,
+  type ReadOptions,
+} from "./store.ts";
 
-// Neo4j projection of the index. The JSON index is the source of truth; Neo4j is a
-// disposable, query-optimized copy that is reloaded per repository (delete + bulk create),
-// so it can never drift from the index through partial updates.
+// Neo4j backend of the graph store. Neo4j holds a disposable, query-optimized copy of the
+// JSON index, reloaded per repository (delete + bulk create), so it can never drift from the
+// index through partial updates.
 
-export type Row = Record<string, unknown>;
-export type ReadOptions = { timeoutMs?: number; maxRows?: number };
-
-/** Minimal database surface, so tests can inject a fake and production uses the driver. */
+/** Minimal driver surface used by the store, so tests can inject a fake. */
 export interface Db {
   /** Write in a managed transaction. */
   write(query: string, params?: Row): Promise<void>;
@@ -85,10 +90,18 @@ export function openDb(config: Neo4jConfig, driverFactory: typeof neo4j.driver =
       const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS;
       const session = driver.session({ database, defaultAccessMode: neo4j.session.READ, fetchSize: maxRows });
       try {
-        const result = await session.executeRead((tx) => tx.run(query, params), {
-          timeout: options.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
-        });
-        return result.records.slice(0, maxRows).map((r) => toPlain(r.toObject()) as Row);
+        // Stream and stop at maxRows: a huge result never gets buffered in this process.
+        return await session.executeRead(
+          async (tx) => {
+            const rows: Row[] = [];
+            for await (const r of tx.run(query, params)) {
+              if (rows.length >= maxRows) break;
+              rows.push(toPlain(r.toObject()) as Row);
+            }
+            return rows;
+          },
+          { timeout: options.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS },
+        );
       } finally {
         await session.close();
       }
@@ -99,86 +112,7 @@ export function openDb(config: Neo4jConfig, driverFactory: typeof neo4j.driver =
   };
 }
 
-// --- Projection -------------------------------------------------------------------
-
-const NODE_LABELS = new Set([
-  "Folder",
-  "File",
-  "Function",
-  "Method",
-  "Class",
-  "Interface",
-  "Type",
-  "Enum",
-  "Namespace",
-]);
-
-/** Index link type → relationship type. Unknown types become UPPER_SNAKE_CASE (as load.py did). */
-const REL_TYPES: Record<string, string> = {
-  Call: "CALLS",
-  Reference: "REFERENCES",
-  Inheritance: "EXTENDS",
-  Implementation: "IMPLEMENTS",
-  Override: "OVERRIDES",
-  Import: "IMPORTS",
-  ImportSource: "IMPORTS_FROM",
-};
-
-export function relType(type: string | undefined): string {
-  if (type && REL_TYPES[type]) return REL_TYPES[type];
-  const s = String(type ?? "")
-    .replace(/(?<=[a-z0-9])(?=[A-Z])/g, "_")
-    .replace(/[^0-9A-Za-z_]/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .toUpperCase();
-  if (!s) return "RELATED_TO";
-  return /^\d/.test(s) ? `_${s}` : s;
-}
-
-export function nodeLabel(type: string | undefined): string {
-  return type && NODE_LABELS.has(type) ? type : "Entity";
-}
-
-const MODULE_CONTAINERS = new Set(["src", "lib", "app", "apps", "packages", "libs", "services", "modules"]);
-
-/** Coarse module of a repo-relative path: first segment, or first two under src/, packages/, … */
-export function moduleOf(rel: string): string {
-  const parts = rel.split("/");
-  if (parts.length <= 1) return ".";
-  if (MODULE_CONTAINERS.has(parts[0]) && parts.length > 2) return `${parts[0]}/${parts[1]}`;
-  return parts[0];
-}
-
-function isScalar(v: unknown): v is string | number | boolean {
-  return typeof v === "string" || typeof v === "number" || typeof v === "boolean";
-}
-
-function isScalarList(v: unknown): v is (string | number | boolean)[] {
-  return Array.isArray(v) && v.every(isScalar) && new Set(v.map((x) => typeof x)).size <= 1;
-}
-
-/** Flat Neo4j properties for one index node (scalars and homogeneous lists only, never source). */
-export function nodeProperties(n: GraphNode, repo: string, fileName: string | undefined): Row {
-  const props: Row = { id: n.id, repo, kind: n.type ?? "Unknown", name: n.name ?? "" };
-  const isFileLike = n.type === "File" || n.type === "Folder";
-  const file = n.type === "File" ? n.name : fileName;
-  if (file !== undefined) {
-    props.file = file;
-    props.module = moduleOf(file);
-  } else if (n.type === "Folder" && n.name !== undefined) {
-    props.module = moduleOf(`${n.name}/x`);
-  }
-  if (!isFileLike) props.qname = n.name ?? "";
-  for (const [k, v] of Object.entries(n.data ?? {})) {
-    if (k === "children" || k === "content") continue;
-    if (isScalar(v) || isScalarList(v)) props[k] = v;
-  }
-  return props;
-}
-
-function* chunks<T>(xs: T[], n = BATCH): Generator<T[]> {
-  for (let i = 0; i < xs.length; i += n) yield xs.slice(i, i + n);
-}
+// --- Store ---------------------------------------------------------------------------
 
 export const SCHEMA_STATEMENTS = [
   "CREATE CONSTRAINT codegraph_node_id IF NOT EXISTS FOR (n:CodeNode) REQUIRE n.id IS UNIQUE",
@@ -189,99 +123,173 @@ export const SCHEMA_STATEMENTS = [
   "CREATE INDEX codegraph_node_file IF NOT EXISTS FOR (n:CodeNode) ON (n.file)",
 ];
 
-export type ProjectionStats = { nodes: number; relationships: Record<string, number> };
+const ENTITY_FIELDS =
+  "n.id AS id, n.kind AS kind, n.file AS file, coalesce(n.qname, n.name) AS qname, n.start AS start, n.end AS end, " +
+  "n.loc AS loc, n.cc AS cc, n.exported AS exported, n.fanIn AS fanIn, n.fanOut AS fanOut, n.isTest AS isTest, n.module AS module";
 
-/**
- * Replaces everything stored for `repo` with `graph` (+ optional git history).
- * Readers running during the reload may see a partial graph for a few seconds.
- */
-export async function loadProjection(
-  db: Db,
-  graph: Graph & { path?: string; generator?: string; stats?: unknown },
-  repo: string,
-  history?: GitHistory,
-): Promise<ProjectionStats> {
-  for (const q of SCHEMA_STATEMENTS) await db.write(q);
-  await db.autoCommit(
-    "MATCH (n:CodeNode {repo: $repo}) CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 10000 ROWS",
-    { repo },
-  );
+const EDGE_PATTERN = CODE_EDGES.join("|");
 
-  const nodes = graph.nodes.filter((n) => n?.id);
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const fileIdByName = new Map<string, string>();
-  for (const n of nodes) if (n.type === "File" && n.name) fileIdByName.set(n.name, n.id);
+/** Integer literal for LIMIT: JS numbers travel as floats and LIMIT rejects 25.0. */
+const limitOf = (n: number) => Math.max(1, Math.trunc(n));
 
-  // Nodes, grouped by label (labels cannot be parameters).
-  const byLabel = new Map<string, Row[]>();
-  for (const n of nodes) {
-    const fileNode = n.file_id ? byId.get(n.file_id) : undefined;
-    const props = nodeProperties(n, repo, fileNode?.name);
-    // Entities inherit the test flag of their file, so queries can tell test code apart.
-    if (fileNode?.data?.isTest !== undefined && props.isTest === undefined) props.isTest = fileNode.data.isTest;
-    if (n.type === "File" && history && n.name) {
-      const h = history.files.get(n.name);
-      props.commits = h?.commits ?? 0;
-      props.churn = h?.churn ?? 0;
-      props.authors = h?.authors ?? 0;
-      if (h?.lastChange) props.lastChange = h.lastChange;
-    }
-    const label = nodeLabel(n.type);
-    if (!byLabel.has(label)) byLabel.set(label, []);
-    byLabel.get(label)?.push(props);
-  }
-  for (const [label, rows] of [...byLabel].sort()) {
-    for (const c of chunks(rows)) {
-      await db.write(`UNWIND $rows AS r CREATE (n:CodeNode:\`${label}\`) SET n = r`, { rows: c });
-    }
+export class Neo4jStore implements GraphStore {
+  readonly dialect = "neo4j" as const;
+  readonly db: Db;
+  constructor(db: Db) {
+    this.db = db;
   }
 
-  // Relationships.
-  const rels = new Map<string, Row[]>();
-  const addRel = (type: string, s: string, t: string, p: Row = {}) => {
-    if (!byId.has(s) || !byId.has(t)) return;
-    if (!rels.has(type)) rels.set(type, []);
-    rels.get(type)?.push({ s, t, p });
-  };
-  for (const n of nodes) {
-    if (n.parent_id && n.parent_id !== n.id) addRel("CONTAINS", n.parent_id, n.id);
-  }
-  for (const l of graph.links) {
-    if (!l) continue;
-    const p: Row = {};
-    for (const [k, v] of Object.entries((l.data as Row | undefined) ?? {})) if (isScalar(v)) p[k] = v;
-    addRel(relType(l.type), l.source_id, l.target_id, p);
-  }
-  for (const c of history?.coChanges ?? []) {
-    const a = fileIdByName.get(c.a);
-    const b = fileIdByName.get(c.b);
-    if (a && b) addRel("CO_CHANGES", a, b, { count: c.count });
-  }
-  const relCounts: Record<string, number> = {};
-  for (const [type, rows] of [...rels].sort()) {
-    relCounts[type] = rows.length;
-    for (const c of chunks(rows)) {
-      await db.write(
-        `UNWIND $rows AS r MATCH (a:CodeNode {id: r.s}) MATCH (b:CodeNode {id: r.t}) CREATE (a)-[e:\`${type}\`]->(b) SET e = r.p`,
-        { rows: c },
-      );
-    }
+  async loadedFrom(repo: string): Promise<string | null> {
+    const rows = await this.db.read("MATCH (r:CodeRepo {id: $repo}) RETURN coalesce(r.path, '') AS path", { repo });
+    return rows.length > 0 ? (rows[0].path as string) : null;
   }
 
-  const roots = nodes.filter((n) => !n.parent_id || !byId.has(n.parent_id)).map((n) => n.id);
-  await db.write(
-    "MERGE (r:CodeRepo {id: $repo}) SET r.path = $path, r.head = $head, r.generator = $generator, " +
-      "r.loadedAt = datetime(), r.stats = $stats " +
-      "WITH r OPTIONAL MATCH (r)-[old:CONTAINS]->() DELETE old " +
-      "WITH DISTINCT r UNWIND $roots AS id MATCH (n:CodeNode {id: id}) MERGE (r)-[:CONTAINS]->(n)",
-    {
+  async findByName(repo: string, name: string, limit: number): Promise<EntityRow[]> {
+    return (await this.db.read(
+      `MATCH (n:CodeNode {repo: $repo}) WHERE n.kind <> 'Folder' AND (n.name = $name OR n.qname = $name)
+       RETURN ${ENTITY_FIELDS} ORDER BY file, start LIMIT ${limitOf(limit)}`,
+      { repo, name },
+    )) as EntityRow[];
+  }
+
+  async searchByName(repo: string, fragment: string, limit: number): Promise<EntityRow[]> {
+    return (await this.db.read(
+      `MATCH (n:CodeNode {repo: $repo}) WHERE n.kind <> 'Folder' AND toLower(coalesce(n.qname, n.name)) CONTAINS toLower($name)
+       RETURN ${ENTITY_FIELDS} ORDER BY size(coalesce(n.qname, n.name)), file, start LIMIT ${limitOf(limit)}`,
+      { repo, name: fragment },
+    )) as EntityRow[];
+  }
+
+  async entitiesNamed(repo: string, file: string, name: string): Promise<EntityRow[]> {
+    return (await this.db.read(
+      `MATCH (n:CodeNode {repo: $repo, file: $path}) WHERE n.kind <> 'File' AND (n.name = $name OR n.qname = $name)
+       RETURN ${ENTITY_FIELDS} ORDER BY start`,
+      { repo, path: file, name },
+    )) as EntityRow[];
+  }
+
+  async fileNode(repo: string, file: string): Promise<EntityRow[]> {
+    return (await this.db.read(`MATCH (n:CodeNode:File {repo: $repo, file: $path}) RETURN ${ENTITY_FIELDS}`, {
       repo,
-      path: graph.path ?? null,
-      head: history?.head ?? null,
-      generator: graph.generator ?? "external-binary",
-      stats: JSON.stringify(graph.stats ?? {}),
-      roots,
-    },
-  );
-  return { nodes: nodes.length, relationships: relCounts };
+      path: file,
+    })) as EntityRow[];
+  }
+
+  async idsInFiles(repo: string, files: string[]): Promise<string[]> {
+    const rows = await this.db.read(
+      "MATCH (n:CodeNode {repo: $repo}) WHERE n.file IN $files RETURN n.id AS id ORDER BY id",
+      { repo, files },
+    );
+    return rows.map((r) => r.id as string);
+  }
+
+  async neighbors(repo: string, ids: string[], direction: Direction, maxRows: number): Promise<Neighbor[]> {
+    const [edge, override] =
+      direction === "in"
+        ? [`(n:CodeNode)-[r:${EDGE_PATTERN}]->(t:CodeNode)`, "(t:CodeNode)-[r:OVERRIDES]->(n:CodeNode)"]
+        : [`(t:CodeNode)-[r:${EDGE_PATTERN}]->(n:CodeNode)`, "(n:CodeNode)-[r:OVERRIDES]->(t:CodeNode)"];
+    return (await this.db.read(
+      `UNWIND $ids AS tid
+       CALL (tid) {
+         MATCH ${edge} WHERE t.id = tid RETURN n, type(r) AS via
+         UNION
+         MATCH ${override} WHERE t.id = tid RETURN n, type(r) AS via
+       }
+       WITH DISTINCT n, via WHERE n.repo = $repo
+       RETURN ${ENTITY_FIELDS}, via ORDER BY id, via`,
+      { ids, repo },
+      { maxRows },
+    )) as Neighbor[];
+  }
+
+  async importersOf(repo: string, files: string[], maxRows: number): Promise<{ file: string; isTest: boolean }[]> {
+    const rows = await this.db.read(
+      `MATCH (a:CodeNode:File {repo: $repo})-[:IMPORTS]->(b:CodeNode:File {repo: $repo}) WHERE b.file IN $files
+       RETURN DISTINCT a.file AS file, coalesce(a.isTest, false) AS isTest ORDER BY file`,
+      { repo, files },
+      { maxRows },
+    );
+    return rows.map((r) => ({ file: r.file as string, isTest: Boolean(r.isTest) }));
+  }
+
+  async importsOf(repo: string, files: string[]): Promise<string[]> {
+    const rows = await this.db.read(
+      `MATCH (a:CodeNode:File {repo: $repo})-[:IMPORTS]->(b:CodeNode:File) WHERE a.file IN $files
+       RETURN DISTINCT b.file AS file ORDER BY file`,
+      { repo, files },
+    );
+    return rows.map((r) => r.file as string);
+  }
+
+  async externalPackages(repo: string, files: string[]): Promise<string[]> {
+    const rows = await this.db.read(
+      `MATCH (a:CodeNode:File {repo: $repo}) WHERE a.file IN $files AND a.external IS NOT NULL
+       UNWIND a.external AS pkg RETURN DISTINCT pkg ORDER BY pkg`,
+      { repo, files },
+    );
+    return rows.map((r) => r.pkg as string);
+  }
+
+  async fileHistory(repo: string, files: string[]): Promise<{ commits: number; churn: number }> {
+    const rows = await this.db.read(
+      `MATCH (f:CodeNode:File {repo: $repo}) WHERE f.file IN $files
+       RETURN sum(coalesce(f.commits, 0)) AS commits, sum(coalesce(f.churn, 0)) AS churn`,
+      { repo, files },
+    );
+    return { commits: Number(rows[0]?.commits ?? 0), churn: Number(rows[0]?.churn ?? 0) };
+  }
+
+  async coChanges(repo: string, files: string[], limit: number): Promise<{ file: string; coChanges: number }[]> {
+    const rows = await this.db.read(
+      `MATCH (a:CodeNode:File {repo: $repo})-[c:CO_CHANGES]-(b:CodeNode:File) WHERE a.file IN $files
+       RETURN b.file AS file, max(c.count) AS coChanges ORDER BY coChanges DESC, file LIMIT ${limitOf(limit)}`,
+      { repo, files },
+    );
+    return rows.map((r) => ({ file: r.file as string, coChanges: Number(r.coChanges) }));
+  }
+
+  async rawQuery(repo: string, query: string, params: Row, options: ReadOptions): Promise<Row[]> {
+    assertSafeReadQuery(query);
+    return this.db.read(query, { ...params, repo }, options);
+  }
+
+  /** Delete the repo's nodes, then bulk-create nodes by label and relationships by type. */
+  async replaceRepo(p: Projection): Promise<void> {
+    for (const q of SCHEMA_STATEMENTS) await this.db.write(q);
+    await this.db.autoCommit(
+      "MATCH (n:CodeNode {repo: $repo}) CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 10000 ROWS",
+      { repo: p.repo },
+    );
+    // Labels and relationship types cannot be parameters; both come from whitelists/sanitizers.
+    for (const [label, nodes] of groupBy(p.nodes, (n) => n.label)) {
+      for (const c of chunks(nodes, BATCH)) {
+        await this.db.write(`UNWIND $rows AS r CREATE (n:CodeNode:\`${label}\`) SET n = r`, {
+          rows: c.map((n) => n.props),
+        });
+      }
+    }
+    for (const [type, rels] of groupBy(p.rels, (r) => r.type)) {
+      for (const c of chunks(rels, BATCH)) {
+        await this.db.write(
+          `UNWIND $rows AS r MATCH (a:CodeNode {id: r.s}) MATCH (b:CodeNode {id: r.t}) CREATE (a)-[e:\`${type}\`]->(b) SET e = r.p`,
+          { rows: c.map(({ s, t, p: props }) => ({ s, t, p: props })) },
+        );
+      }
+    }
+    await this.db.write(
+      "MERGE (r:CodeRepo {id: $repo}) SET r.path = $path, r.head = $head, r.generator = $generator, " +
+        "r.loadedAt = datetime(), r.stats = $stats " +
+        "WITH r OPTIONAL MATCH (r)-[old:CONTAINS]->() DELETE old " +
+        "WITH DISTINCT r UNWIND $roots AS id MATCH (n:CodeNode {id: id}) MERGE (r)-[:CONTAINS]->(n)",
+      { repo: p.repo, ...p.meta, roots: p.roots },
+    );
+  }
+
+  close(): Promise<void> {
+    return this.db.close();
+  }
+}
+
+export function openNeo4jStore(config: Neo4jConfig): GraphStore {
+  return new Neo4jStore(openDb(config));
 }

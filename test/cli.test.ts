@@ -162,24 +162,27 @@ describe("main: --index-only", () => {
 });
 
 describe("main: builtin indexer", () => {
-  test("server starts without any binary and reports indexer/neo4j state", async (t) => {
+  test("server starts without any binary and reports indexer/store state", async (t) => {
     const base = tempDir(t);
     const repo = join(base, "repo");
     writeSampleRepo(repo);
     const { d, logs, servers } = deps({ CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_REPO_ID: "r" });
     assert.equal(await main([repo], d), null);
     assert.equal(servers.length, 1);
-    assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=r neo4j=off"]);
+    assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=r store=off"]);
   });
 
-  test("--sync without Neo4j writes the JSON index and says so", async (t) => {
+  test("--sync without a graph store writes the JSON index and says so", async (t) => {
     const base = tempDir(t);
     const repo = join(base, "repo");
     writeSampleRepo(repo);
     const env = { CODEGRAPH_HOME: join(base, "home") };
     const { d, logs } = deps(env);
     assert.equal(await main(["--sync", repo], d), 0);
-    assert.match(logs[0], /^Indexed .* as "repo" in \d+ms: files=1 entities=4; Neo4j not configured \(JSON only\)$/);
+    assert.match(
+      logs[0],
+      /^Indexed .* as "repo" in \d+ms: files=1 entities=4; no graph store configured \(JSON only\)$/,
+    );
     assert.ok(existsSync(indexPathFor(resolveConfig(repo, env, process.platform, os.homedir()))));
   });
 });

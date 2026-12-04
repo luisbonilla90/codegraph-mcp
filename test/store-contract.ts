@@ -1,0 +1,265 @@
+// Backend contract: the same end-to-end suite (sync → store → domain queries → MCP tools) runs
+// against every graph store, so backends are interchangeable (Liskov) by construction.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import os from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { type Config, resolveConfig } from "../src/config.ts";
+import { cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "../src/queries.ts";
+import { NO_STORE_MESSAGE, callTool } from "../src/server.ts";
+import type { GraphStore } from "../src/store.ts";
+import { type StoreConfig, closeStores, openStore } from "../src/stores.ts";
+import { ensureFresh, resetFreshness, statePathFor } from "../src/sync.ts";
+import { buildIndex } from "../src/ts-indexer.ts";
+import { envFor, installFakeBinary, readJson, tempDir, writeFiles } from "./helpers.ts";
+
+export type Backend = {
+  name: string;
+  skip: string | false;
+  /** Store target for a test run rooted at `base` (a fresh temp dir). */
+  storeConfig: (base: string) => StoreConfig;
+  /** Query listing the repo's files, in the backend's dialect, ordered, limit 2. */
+  filesQuery: string;
+  /** Makes the store forget the repo (simulates a wiped database). */
+  dropRepo: (store: GraphStore, repo: string) => Promise<void>;
+  /** Removes everything the run stored for `repo`. */
+  cleanup: (store: GraphStore, repo: string) => Promise<void>;
+};
+
+export const REPO_FILES: Record<string, string> = {
+  "src/core/util.ts": "export function util(n: number) { if (n > 1) { return n; } return 0; }\n",
+  "src/core/shape.ts": [
+    "export abstract class Shape { abstract area(): number; describe() { return this.area(); } }",
+    "export class Square extends Shape { area() { return 4; } }",
+    "",
+  ].join("\n"),
+  "src/api/handler.ts": [
+    'import express from "express";',
+    'import { util } from "../core/util";',
+    'import { Square } from "../core/shape";',
+    "export function handle() { return util(1) + new Square().describe(); }",
+    "",
+  ].join("\n"),
+  "src/web/page.ts": 'import { handle } from "../api/handler";\nexport function render() { return handle(); }\n',
+  "test/handler.test.ts": 'import { handle } from "../src/api/handler";\nhandle();\n',
+};
+
+export function storeContract(b: Backend): void {
+  describe(`${b.name} store contract`, { skip: b.skip }, () => {
+    const repoId = `cg-test-${Math.random().toString(16).slice(2, 10)}`;
+    let g: GraphStore;
+    let config: Config;
+    let base: string;
+
+    before(async () => {
+      base = realpathSync(mkdtempSync(join(os.tmpdir(), "cg-store-")));
+      const repo = join(base, "repo");
+      writeFiles(repo, REPO_FILES);
+      config = {
+        ...resolveConfig(
+          repo,
+          { CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_REPO_ID: repoId },
+          process.platform,
+          os.homedir(),
+        ),
+        store: b.storeConfig(base),
+      };
+      g = await openStore(config.store as StoreConfig);
+      resetFreshness();
+    });
+
+    after(async () => {
+      await b.cleanup(g, repoId);
+      await closeStores();
+      rmSync(base, { recursive: true, force: true });
+    });
+
+    test("sync: first run indexes and loads, second is fresh, a change re-indexes", async () => {
+      assert.equal(await g.loadedFrom(repoId), null);
+      const first = await ensureFresh(config, { force: false });
+      assert.equal(first.status, "reindexed");
+      assert.equal(first.reason, "no previous index");
+      assert.equal(first.files, 5);
+      assert.equal(await g.loadedFrom(repoId), config.directory);
+      resetFreshness();
+      assert.equal((await ensureFresh(config)).status, "fresh");
+      assert.equal((readJson(statePathFor(config)) as { repoId: string }).repoId, repoId);
+      writeFiles(config.directory, { "src/core/extra.ts": "export const extra = () => 1;\n" });
+      resetFreshness();
+      const third = await ensureFresh(config);
+      assert.equal(third.reason, "files changed");
+      assert.equal(third.files, 6);
+      assert.equal((await findEntity(g, repoId, "extra"))[0]?.file, "src/core/extra.ts", "readers see the reload");
+    });
+
+    test("find_entity: exact then substring, with metrics", async () => {
+      const util = await findEntity(g, repoId, "util");
+      assert.deepEqual(
+        util.map((e) => `${e.file}:${e.qname}:${e.start}-${e.end}:cc${e.cc}:${e.exported}:${e.module}`),
+        ["src/core/util.ts:util:0-0:cc2:true:src/core"],
+      );
+      assert.deepEqual(
+        (await findEntity(g, repoId, "squ")).map((e) => e.qname),
+        ["Square", "Square.area"],
+      );
+      assert.deepEqual(await findEntity(g, repoId, "zzz-nothing"), []);
+    });
+
+    test("impact follows calls, overrides and imports and finds tests", async () => {
+      // test -> handle -> Shape.describe -> Shape.area <-overrides- Square.area: 4 hops.
+      const r = await impact(g, repoId, [{ path: "src/core/shape.ts", name: "Square.area" }], 4);
+      const files = r.byFile.map((x) => x.file);
+      assert.ok(files.includes("src/api/handler.ts"), "handle -> describe -> Shape.area <- Square.area");
+      assert.deepEqual(r.tests, ["test/handler.test.ts"]);
+      const util = await impact(g, repoId, [{ path: "src/core/util.ts", name: "util" }], 3);
+      assert.deepEqual(util.summary.modules, ["src/api", "src/web"]);
+      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), ["test/handler.test.ts"]);
+    });
+
+    test("dependencies list callees, imported files and packages", async () => {
+      const r = await dependencies(g, repoId, [{ path: "src/api/handler.ts", name: "handle" }], 3);
+      const reached = r.byFile.flatMap((x) => x.entities.map((e) => `${x.file}:${e}`));
+      assert.ok(reached.includes("src/core/util.ts:util"));
+      assert.ok(
+        reached.some((x) => x.startsWith("src/core/shape.ts:Square.area")),
+        "describe dispatches to overrides",
+      );
+      assert.deepEqual(r.importsFiles, ["src/core/shape.ts", "src/core/util.ts"]);
+      assert.deepEqual(r.externalPackages, ["express"]);
+    });
+
+    test("estimate_change returns signals, size and tests", async () => {
+      const r = await estimateChange(g, repoId, [{ path: "src/core/util.ts", name: "util" }]);
+      assert.equal(r.signals.targets, 1);
+      assert.equal(r.signals.exportedTargets, 1);
+      assert.deepEqual(r.signals.crossModule, ["src/api", "src/web"]);
+      assert.deepEqual(r.testsToRun, ["test/handler.test.ts"]);
+      // handler.ts, page.ts and the test file depend on util: +1; two other modules: +2; exported: +1.
+      assert.deepEqual(
+        [r.size, ...r.reasons],
+        [
+          "L",
+          "3 dependent files (3-5)",
+          "dependents in 2 other modules: src/api, src/web",
+          "exported API used across modules",
+        ],
+      );
+    });
+
+    test("store reads: history, co-changes and empty inputs", async () => {
+      assert.deepEqual(await g.fileHistory(repoId, ["src/core/util.ts"]), { commits: 0, churn: 0 });
+      assert.deepEqual(await g.coChanges(repoId, ["src/core/util.ts"], 5), []);
+      assert.deepEqual(await g.idsInFiles(repoId, []), []);
+      assert.deepEqual(await g.neighbors(repoId, [], "in", 10), []);
+      assert.deepEqual(await g.fileNode(repoId, "nope.ts"), []);
+    });
+
+    test("not found targets are tool errors", async () => {
+      await assert.rejects(impact(g, repoId, [{ path: "nope.ts" }]), /File not found: nope.ts/);
+      await assert.rejects(impact(g, repoId, [{ path: "src/core/util.ts", name: "nope" }]), /Entity not found/);
+    });
+
+    test("cypher_read rejects writes and unsafe clauses, returns plain rows", async () => {
+      await assert.rejects(cypherRead(g, repoId, "MATCH (n:CodeNode) DETACH DELETE n"), /does not allow DETACH/);
+      await assert.rejects(cypherRead(g, repoId, "LOAD CSV FROM 'file:///etc/passwd' AS l RETURN l"), /LOAD/);
+      await assert.rejects(cypherRead(g, repoId, "WITH '//' AS x LOAD FROM '/etc/hostname' RETURN *"), /LOAD/);
+      assert.deepEqual(await cypherRead(g, repoId, "RETURN count(*) AS n, sum(1) AS s"), [{ n: 1, s: 1 }]);
+      assert.deepEqual(await cypherRead(g, repoId, b.filesQuery), [
+        { file: "src/api/handler.ts" },
+        { file: "src/core/extra.ts" },
+      ]);
+    });
+
+    test("MCP tools end to end (callTool)", async () => {
+      resetFreshness();
+      const r = await callTool(config, "impact", { path: "src/core/util.ts", name: "util" });
+      assert.notEqual(r.isError, true);
+      assert.equal(JSON.parse(r.content[0].text).summary.directDependents, 1);
+      const e = await callTool(config, "impact", { path: "src/core/util.ts", name: "missing" });
+      assert.deepEqual(e, {
+        content: [{ type: "text", text: "Entity not found: missing in src/core/util.ts" }],
+        isError: true,
+      });
+      const w = await callTool(config, "cypher_read", { query: "MATCH (n:CodeNode) DETACH DELETE n" });
+      assert.equal(w.isError, true);
+      const unsafe = await callTool(config, "cypher_read", { query: "CALL dbms.components()" });
+      assert.deepEqual(unsafe, {
+        content: [{ type: "text", text: "cypher_read does not allow CALL dbms.components" }],
+        isError: true,
+      });
+      const ok = await callTool(config, "cypher_read", { query: b.filesQuery });
+      assert.equal(JSON.parse(ok.content[0].text).length, 2);
+      const idx = await callTool(config, "index", {});
+      assert.match(idx.content[0].text, /^Indexed \(forced\) in \d+ms: files=6 entities=\d+\nGraph store: nodes=\d+ /);
+    });
+
+    test("remaining tools over MCP: find_entity, dependencies, estimate_change, tests_for", async () => {
+      const f = await callTool(config, "find_entity", { name: "util" });
+      assert.equal(JSON.parse(f.content[0].text)[0].file, "src/core/util.ts");
+      const d = await callTool(config, "dependencies", { path: "src/api/handler.ts", name: "handle", depth: 1 });
+      assert.ok(JSON.parse(d.content[0].text).byFile.some((x: { file: string }) => x.file === "src/core/util.ts"));
+      const e = await callTool(config, "estimate_change", { targets: [{ path: "src/core/util.ts" }] });
+      assert.ok(["S", "M", "L", "XL"].includes(JSON.parse(e.content[0].text).size));
+      const tf = await callTool(config, "tests_for", { path: "src/core/util.ts", name: "util" });
+      assert.deepEqual(JSON.parse(tf.content[0].text), ["test/handler.test.ts"]);
+    });
+
+    test("sync reloads when the repo vanished from the store or HEAD moved", async () => {
+      resetFreshness();
+      await ensureFresh(config);
+      await b.dropRepo(g, repoId);
+      resetFreshness();
+      assert.equal((await ensureFresh(config)).reason, "repo missing in graph store");
+      // Another checkout with the same repo id takes the slot; this one reloads on its next check.
+      const other = join(base, "other");
+      writeFiles(other, { "x.ts": "export const x = 1;\n" });
+      await ensureFresh({ ...config, directory: other }, { force: true });
+      resetFreshness();
+      assert.equal((await ensureFresh(config)).reason, "repo id loaded from another directory");
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", config.directory, "-c", "user.email=t@e", "-c", "user.name=t", ...args], {
+          stdio: "ignore",
+        });
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-q", "-m", "x");
+      resetFreshness();
+      assert.equal((await ensureFresh(config)).reason, "HEAD moved");
+    });
+
+    test("binary indexer mode syncs through the external binary", async (t) => {
+      const home = join(tempDir(t), "home");
+      const fake = installFakeBinary(home);
+      const binConfig = {
+        ...resolveConfig(
+          config.directory,
+          envFor(home, fake, { CODEGRAPH_REPO_ID: repoId }),
+          process.platform,
+          os.homedir(),
+        ),
+        store: config.store,
+      };
+      const r = await ensureFresh(binConfig, { force: true });
+      assert.equal(r.status, "reindexed");
+      assert.ok((r.projection?.nodes ?? 0) > 0);
+    });
+
+    test("graph tools without a store explain how to configure one", async () => {
+      const r = await callTool({ ...config, store: undefined }, "find_entity", { name: "x" });
+      assert.equal(r.content[0].text, `Error: ${NO_STORE_MESSAGE}`);
+      const bad = await callTool(config, "estimate_change", { targets: [] });
+      assert.match(bad.content[0].text, /Invalid arguments for estimate_change/);
+    });
+
+    test("the JSON index stays the source of truth for the original tools", async () => {
+      const graph = buildIndex(config.directory, repoId);
+      const r = await callTool(config, "list_file_entities", { path: "src/core/shape.ts" });
+      assert.deepEqual(
+        JSON.parse(r.content[0].text).map((e: { name: string }) => e.name),
+        graph.nodes.filter((n) => n.type === "Class").map((n) => n.name),
+      );
+    });
+  });
+}

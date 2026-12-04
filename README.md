@@ -3,7 +3,8 @@
 > Fork of [CartographAI/mcp-server-codegraph](https://github.com/CartographAI/mcp-server-codegraph) focused on keeping your code private.
 
 A [Model Context Protocol](https://github.com/modelcontextprotocol) server that indexes a codebase into a graph and
-projects it into **Neo4j**, so an agent (Claude Code) can query blast radius, dependencies, tests and change-size
+projects it into a graph database — **Neo4j** (server, Docker) or **LadybugDB** (embedded, the maintained fork of
+Kùzu; no server) — so an agent (Claude Code) can query blast radius, dependencies, tests and change-size
 signals before and during a feature or bugfix. See [`docs/claude-code.md`](docs/claude-code.md) for the workflow.
 
 
@@ -13,8 +14,10 @@ signals before and during a feature or bugfix. See [`docs/claude-code.md`](docs/
   (aliases, barrels, namespaces, `this`/`super`, CommonJS, JSX, tsconfig `paths`), so homonyms resolve correctly.
 - Per entity: stable id, range, LOC, cyclomatic complexity, exported flag, fan-in/out. Per file: git churn,
   commits, authors (count only), last change, co-change coupling. No source code is stored anywhere.
-- Neo4j projection, reloaded per repo when the working tree changes (stat + HEAD check before each query,
-  lock file across processes). The JSON index stays the source of truth.
+- Graph store behind one port (`src/store.ts`): Neo4j or LadybugDB, chosen with `CODEGRAPH_BACKEND`. The same
+  projection and the same domain queries run on both (one contract test suite). Reloaded per repo when the
+  working tree changes (stat + HEAD check before each query, lock file across processes). The JSON index stays
+  the source of truth.
 - Optional external `graph` binary (macOS arm64, `CODEGRAPH_INDEXER=binary`) for Python/Rust, as upstream.
 
 ## Tools
@@ -30,7 +33,7 @@ signals before and during a feature or bugfix. See [`docs/claude-code.md`](docs/
         - `path` (string): relative path of the file
         - `name` (string): name of entity
 
-Graph tools (need Neo4j; each first brings the graph up to date):
+Graph tools (need a graph store; each first brings the graph up to date):
 
 | Tool | Inputs | Returns |
 |---|---|---|
@@ -53,16 +56,26 @@ Graph tools (need Neo4j; each first brings the graph up to date):
 | `npx -y` pulls latest from npm | Dependencies pinned exactly and bundled into a single `dist/index.js`; run with plain `node` |
 | Needs the binary (macOS only) | Builtin in-process indexer (no subprocess, never executes repo code); binary optional |
 | — | Neo4j only on loopback unless `CODEGRAPH_NEO4J_ALLOW_REMOTE=1`; password kept in `$CODEGRAPH_HOME/neo4j.env` (0600), not in MCP configs |
+| — | LadybugDB: one private (0600) file per repo, built aside and renamed into place; readers open it read-only |
+| — | `cypher_read` is tokenized and checked against allow-lists (functions, schema-listing procedures; no `LOAD`/`COPY`/`INSTALL`/`UPDATE`/`ATTACH`/writes, no `\`, `;` or quote tricks) before a read-only session; the Neo4j container also refuses `LOAD CSV` from files and from any IP |
+
+LadybugDB notes: `@ladybugdb/core` ships prebuilt binaries for linux/darwin x64/arm64 and win32 x64; its install
+script only copies the matching prebuilt (on other platforms it would build from source — install with
+`--ignore-scripts` there and stay on Neo4j). Linux/macOS only for this backend (atomic rename over an open file).
+Switching backend leaves the previous backend's data in place (old `.lbug` files or Neo4j nodes); delete it by hand.
 
 ## Install (Linux / any OS, builtin indexer)
 
 ```sh
 npm ci && npm run build
+# Either the embedded store (no server):
+CODEGRAPH_BACKEND=ladybug scripts/claude-register /path/to/repo
+# or Neo4j:
 cp docker/.env.example docker/.env   # set NEO4J_PASSWORD
 docker compose -f docker/compose.yml --env-file docker/.env up -d   # Neo4j 5.26 on 127.0.0.1:7494/7707
 umask 077; printf 'NEO4J_URI=bolt://127.0.0.1:7707\n%s\n' "$(grep ^NEO4J_PASSWORD= docker/.env)" > ~/.codegraph/neo4j.env
 scripts/claude-register /path/to/repo   # Claude Code project-scope MCP + first index
-node dist/index.js --sync /path/to/repo # re-index + reload Neo4j by hand
+node dist/index.js --sync /path/to/repo # re-index + reload the store by hand
 ```
 
 ### Optional: external binary (macOS Apple Silicon)
@@ -95,11 +108,13 @@ CODEGRAPH_INDEXER=binary node dist/index.js /path/to/repo
 | `CODEGRAPH_SANDBOX` | `1` on macOS | Set `0` to disable `sandbox-exec` |
 | `CODEGRAPH_INDEX_TIMEOUT_MS` | `600000` | Kill the indexer after this many ms |
 | `CODEGRAPH_INDEXER` | `builtin` | `builtin` (TS compiler, JS/TS) or `binary` (external `graph`) |
-| `CODEGRAPH_REPO_ID` | directory basename | Logical repo id; part of every node id and the Neo4j `repo` key |
+| `CODEGRAPH_REPO_ID` | directory basename | Logical repo id; part of every node id and the store's `repo` key |
+| `CODEGRAPH_BACKEND` | `neo4j` if a password is configured, else none | `neo4j`, `ladybug` or `none` |
+| `CODEGRAPH_LADYBUG_DIR` | `$CODEGRAPH_HOME/ladybug` | LadybugDB files (one per repo) |
 | `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` | `bolt://127.0.0.1:7707` / `neo4j` / — / `neo4j` | Env or `$CODEGRAPH_HOME/neo4j.env`; no password = graph tools disabled |
 | `CODEGRAPH_NEO4J_ALLOW_REMOTE` | unset | `1` allows a non-loopback Neo4j host |
 
-`--sync <directory>` re-indexes and reloads Neo4j, then exits.
+`--sync <directory>` re-indexes and reloads the graph store, then exits.
 `--index-only <directory> [<output.json>]` indexes without starting the server; without an output it
 writes to the index path the server reads (`scripts/index-repo` uses this).
 
@@ -123,7 +138,7 @@ packages are recorded as `external` names, never loaded.
 
 ```sh
 npm test                 # builds dist/, then runs every test (node:test, no extra dependencies);
-                         # Neo4j integration tests run when ~/.codegraph/neo4j.env (or NEO4J_PASSWORD) is set
+                         # LadybugDB contract always runs; the Neo4j one when ~/.codegraph/neo4j.env (or NEO4J_PASSWORD) is set
 npm run test:coverage    # same, enforcing ≥98% lines, ≥97% branches, 100% functions on src/
 ```
 
@@ -143,7 +158,11 @@ Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself s
 | `test/real-binary.test.ts` | golden | results from the real pinned binary; skipped if it is not installed |
 | `test/ts-indexer.test.ts` | integration (fs) | builtin indexer: entity kinds, resolution of homonyms/aliases/barrels/this/super/JSX/CommonJS, overrides, determinism, stable ids, no source |
 | `test/walk.test.ts` | integration (fs, git) | discovery: .gitignore via git, minified/large/.d.ts skips, symlinks, FIFOs |
-| `test/neo4j.test.ts` | unit + integration | projection (fake db), git history, heuristic branches (scripted db), lock; against a real Neo4j when configured: sync, all graph tools, read-only enforcement |
+| `test/projection.test.ts` | unit | backend-agnostic projection: labels, relationship types, modules, properties, history |
+| `test/queries.test.ts` | unit | domain queries on an in-memory reader: every estimate_change branch, caps; cypher_read guard |
+| `test/store-contract.ts` | contract | one end-to-end suite (sync, all graph tools, read-only, guard) run against every backend |
+| `test/neo4j.test.ts` | unit + integration | driver values, load statements (fake db), git history, lock; contract against a real Neo4j when configured |
+| `test/ladybug.test.ts` | integration (embedded) | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback |
 
 `test/fixtures/fake-graph.mjs` stands in for the binary: same CLI and output format, plus switchable
 failure modes, delays, shuffled output and a probe that records env, cwd, network and write access.
@@ -157,5 +176,5 @@ never a partial one.
 
 ### What still reaches the LLM
 
-Tool results (entity names, types, file paths, line numbers, metrics) are sent to whatever model your MCP client uses. Source code itself is not returned by any tool and is not stored in the index or in Neo4j.
+Tool results (entity names, types, file paths, line numbers, metrics) are sent to whatever model your MCP client uses. Source code itself is not returned by any tool and is not stored in the index or in the graph store.
 

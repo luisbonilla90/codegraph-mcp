@@ -335,6 +335,34 @@ describe("buildIndex: less common constructs", () => {
     // A reference duplicating a call between the same pair is dropped.
     assert.ok(!links("Reference").includes("x.ts:twice -> x.ts:NS.inner"));
   });
+
+  test("CommonJS `module.exports = { … }` / `= name` mark the referenced entities as exported", (t) => {
+    const { g } = index(t, {
+      "obj.js": [
+        "function a() { return 1; }",
+        "function b() { return 2; }",
+        "class C {}",
+        "function hidden() { return 3; }",
+        "module.exports = { a, renamed: b, C, inline: () => hidden(), [`k`]: a };",
+        "",
+      ].join("\n"),
+      "single.js": ["function only() { return 1; }", "function not() { return 2; }", "module.exports = only;", ""].join(
+        "\n",
+      ),
+      "chained.js": ["function z() {}", "exports = module.exports = { z };", ""].join("\n"),
+      "nested.js": ["function n() {}", "function f() { module.exports = { n }; }", ""].join("\n"),
+    });
+    const exported = (file: string, q: string) => helpers(g).entity(file, q)?.data?.exported;
+    assert.equal(exported("obj.js", "a"), true);
+    assert.equal(exported("obj.js", "b"), true);
+    assert.equal(exported("obj.js", "C"), true);
+    assert.equal(exported("obj.js", "hidden"), undefined);
+    assert.equal(exported("single.js", "only"), true);
+    assert.equal(exported("single.js", "not"), undefined);
+    assert.equal(exported("chained.js", "z"), true);
+    // Only top-level assignments count.
+    assert.equal(exported("nested.js", "n"), undefined);
+  });
 });
 
 describe("helpers", () => {

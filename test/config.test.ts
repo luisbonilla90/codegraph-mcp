@@ -15,6 +15,7 @@ import {
   repoHash,
   resolveConfig,
   resolveNeo4j,
+  resolveStore,
 } from "../src/config.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
@@ -39,7 +40,7 @@ describe("resolveConfig", () => {
       directory: "/repo/b",
       repoId: "b",
       indexer: "builtin",
-      neo4j: undefined,
+      store: undefined,
       homeDir: "/home/tester/.codegraph",
       binaryPath: "/home/tester/.codegraph/bin/graph",
       expectedSha256: PINNED_BINARY_SHA256,
@@ -207,6 +208,28 @@ describe("Neo4j and indexer settings", () => {
     );
     assert.equal(resolveConfig("/r/app", { CODEGRAPH_REPO_ID: "custom" }, "linux", home).repoId, "custom");
     assert.equal(resolveConfig("/", {}, "linux", home).repoId, "root");
+  });
+
+  test("graph store selection", (t) => {
+    const cgHome = "/nonexistent-cg-home";
+    assert.equal(resolveStore({}, cgHome), undefined, "no backend, no password: JSON only");
+    assert.deepEqual(resolveStore({ NEO4J_PASSWORD: "pw" }, cgHome), {
+      kind: "neo4j",
+      neo4j: { uri: "bolt://127.0.0.1:7707", user: "neo4j", password: "pw", database: "neo4j" },
+    });
+    assert.equal(resolveStore({ NEO4J_PASSWORD: "pw", CODEGRAPH_BACKEND: "none" }, cgHome), undefined);
+    assert.deepEqual(resolveStore({ CODEGRAPH_BACKEND: "ladybug" }, cgHome), {
+      kind: "ladybug",
+      dir: "/nonexistent-cg-home/ladybug",
+    });
+    assert.deepEqual(resolveStore({ CODEGRAPH_BACKEND: "ladybug", CODEGRAPH_LADYBUG_DIR: "~/graphs" }, cgHome, home), {
+      kind: "ladybug",
+      dir: "/home/tester/graphs",
+    });
+    assert.throws(() => resolveStore({ CODEGRAPH_BACKEND: "neo4j" }, cgHome), /needs NEO4J_PASSWORD/);
+    assert.throws(() => resolveStore({ CODEGRAPH_BACKEND: "kuzu" }, cgHome), /CODEGRAPH_BACKEND must be one of/);
+    const c = resolveConfig("/r", { CODEGRAPH_BACKEND: "ladybug", CODEGRAPH_HOME: tempDir(t) }, "linux", home);
+    assert.equal(c.store?.kind, "ladybug");
   });
 
   test("--sync parsing", () => {

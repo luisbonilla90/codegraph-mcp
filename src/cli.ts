@@ -4,6 +4,7 @@ import { verifyBinary } from "./binary.ts";
 import { UsageError, parseCli } from "./config.ts";
 import { runIndexer } from "./indexer.ts";
 import { createServer } from "./server.ts";
+import { closeStores } from "./stores.ts";
 import { ensureFresh } from "./sync.ts";
 
 export type MainDeps = {
@@ -30,11 +31,16 @@ export async function main(argv: readonly string[], deps: MainDeps): Promise<num
     }
 
     if (cli.mode === "sync") {
-      const r = await ensureFresh(config, { force: true });
+      let r: Awaited<ReturnType<typeof ensureFresh>>;
+      try {
+        r = await ensureFresh(config, { force: true });
+      } finally {
+        await closeStores();
+      }
       const p = r.projection;
       const neo = p
-        ? `Neo4j nodes=${p.nodes} rels=${JSON.stringify(p.relationships)}`
-        : "Neo4j not configured (JSON only)";
+        ? `${config.store?.kind} nodes=${p.nodes} rels=${JSON.stringify(p.relationships)}`
+        : "no graph store configured (JSON only)";
       deps.log(
         `Indexed ${config.directory} as "${config.repoId}" in ${r.ms}ms: files=${r.files ?? "?"} entities=${r.entities ?? "?"}; ${neo}`,
       );
@@ -52,7 +58,7 @@ export async function main(argv: readonly string[], deps: MainDeps): Promise<num
     }
     await deps.connect(createServer(config));
     deps.log(
-      `MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=${config.repoId} neo4j=${config.neo4j ? "on" : "off"}`,
+      `MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=${config.repoId} store=${config.store?.kind ?? "off"}`,
     );
     return null;
   } catch (error) {

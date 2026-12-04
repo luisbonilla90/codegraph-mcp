@@ -1,0 +1,181 @@
+// Domain queries against an in-memory GraphReader: every estimate_change branch and the
+// traversal caps, without any database. Plus the cypher_read guard.
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { MAX_VISITED, cypherRead, estimateChange, findEntity, impact } from "../src/queries.ts";
+import type { Direction, EntityRow, GraphReader, Neighbor, RawQueryPort, Row } from "../src/store.ts";
+import { storeKey } from "../src/stores.ts";
+
+/** Reader answering from a script: dependents of the target, importers, history, coupling. */
+class ScriptedReader implements GraphReader, RawQueryPort {
+  readonly dialect = "neo4j" as const;
+  raw: { query: string; params: Row }[] = [];
+  opts: {
+    target: EntityRow;
+    dependents: EntityRow[];
+    importers?: { file: string; isTest: boolean }[];
+    commits?: number;
+    coupling?: { file: string; coChanges: number }[];
+    byName?: EntityRow[];
+  };
+  constructor(opts: ScriptedReader["opts"]) {
+    this.opts = opts;
+  }
+  async loadedFrom() {
+    return "/repo";
+  }
+  async findByName(_r: string, name: string) {
+    return (this.opts.byName ?? []).filter((e) => e.qname === name);
+  }
+  async searchByName(_r: string, fragment: string) {
+    return (this.opts.byName ?? []).filter((e) => e.qname.toLowerCase().includes(fragment.toLowerCase()));
+  }
+  async entitiesNamed() {
+    return [this.opts.target];
+  }
+  async fileNode() {
+    return [];
+  }
+  async idsInFiles() {
+    return [];
+  }
+  async neighbors(_r: string, ids: string[], _d: Direction, maxRows: number): Promise<Neighbor[]> {
+    if (!ids.includes(this.opts.target.id)) return [];
+    return this.opts.dependents.map((d) => ({ ...d, via: "CALLS" })).slice(0, maxRows);
+  }
+  async importersOf(_r: string, files: string[]) {
+    return files.includes(this.opts.target.file) ? (this.opts.importers ?? []) : [];
+  }
+  async importsOf() {
+    return [];
+  }
+  async externalPackages() {
+    return [];
+  }
+  async fileHistory() {
+    return { commits: this.opts.commits ?? 0, churn: 5 };
+  }
+  async coChanges() {
+    return this.opts.coupling ?? [];
+  }
+  async rawQuery(repo: string, query: string, params: Row) {
+    this.raw.push({ query, params: { ...params, repo } });
+    return [{ ok: 1 }];
+  }
+}
+
+const target: EntityRow = {
+  id: "t",
+  kind: "Function",
+  file: "src/core/a.ts",
+  qname: "f",
+  cc: 25,
+  exported: true,
+  module: "src/core",
+  loc: 30,
+};
+const dep = (i: number, module: string, isTest = false): EntityRow => ({
+  id: `d${i}`,
+  kind: "Function",
+  file: isTest ? `test/t${i}.ts` : `${module}/f${i}.ts`,
+  qname: `g${i}`,
+  module,
+  isTest,
+});
+
+describe("estimateChange heuristic", () => {
+  test("large, cross-module, complex, untested hotspot with hidden coupling is XL", async () => {
+    const dependents = Array.from({ length: 20 }, (_, i) => dep(i, i % 2 ? "src/api" : "src/web"));
+    const g = new ScriptedReader({ target, dependents, commits: 12, coupling: [{ file: "docs/x.ts", coChanges: 3 }] });
+    const r = await estimateChange(g, "r", [
+      { path: "src/core/a.ts", name: "f" },
+      { path: "src/core/a.ts", name: "f" },
+    ]);
+    assert.equal(r.signals.targets, 2);
+    assert.equal(r.size, "XL");
+    assert.deepEqual(r.reasons, [
+      "20 dependent files (>15)",
+      "dependents in 2 other modules: src/api, src/web",
+      "exported API used across modules",
+      "very complex target (cyclomatic 25)",
+      "no test reaches the targets",
+      "hotspot: 12 commits in 180 days",
+      "co-changes with 1 file(s) not linked in code",
+    ]);
+    assert.deepEqual(r.signals.hiddenCoupling, [{ file: "docs/x.ts", coChanges: 3 }]);
+  });
+
+  test("medium and small cases", async () => {
+    const mid = new ScriptedReader({
+      target: { ...target, cc: 12, exported: false },
+      dependents: [...Array.from({ length: 7 }, (_, i) => dep(i, "src/api")), dep(99, "test", true)],
+    });
+    const m = await estimateChange(mid, "r", [{ path: "src/core/a.ts", name: "f" }]);
+    assert.deepEqual(m.reasons, [
+      "8 dependent files (6-15)",
+      "dependents in another module: src/api",
+      "complex target (cyclomatic 12)",
+    ]);
+    assert.equal(m.size, "L");
+    const few = new ScriptedReader({
+      target: { ...target, cc: 1, exported: false },
+      dependents: [dep(1, "src/core"), dep(2, "src/core"), dep(3, "src/core"), dep(4, "test", true)],
+      importers: [{ file: "src/core/b.ts", isTest: false }],
+    });
+    const f = await estimateChange(few, "r", [{ path: "src/core/a.ts", name: "f" }]);
+    assert.deepEqual(f.reasons, ["5 dependent files (3-5)"]);
+    assert.equal(f.size, "S");
+    const none = new ScriptedReader({
+      target: { ...target, cc: 1, exported: false },
+      dependents: [dep(4, "test", true)],
+    });
+    assert.equal((await estimateChange(none, "r", [{ path: "src/core/a.ts", name: "f" }])).score, 0);
+  });
+
+  test("traversals stop at MAX_VISITED and report truncation", async () => {
+    const dependents = Array.from({ length: MAX_VISITED + 5 }, (_, i) => dep(i, "src/api"));
+    const r = await impact(new ScriptedReader({ target, dependents }), "r", [{ path: "src/core/a.ts", name: "f" }]);
+    assert.equal(r.summary.truncated, true);
+    assert.equal(r.summary.transitiveDependents, MAX_VISITED - 1);
+    // A hop the store had to cap is reported as truncated even under the visit limit.
+    const capped = Array.from({ length: MAX_VISITED * 2 }, (_, i) => ({ ...dep(i % 10, "src/api") }));
+    const c = await impact(new ScriptedReader({ target, dependents: capped }), "r", [
+      { path: "src/core/a.ts", name: "f" },
+    ]);
+    assert.equal(c.summary.transitiveDependents, 10);
+    assert.equal(c.summary.truncated, true);
+  });
+
+  test("findEntity: exact first, then substring; nulls are dropped", async () => {
+    const byName = [
+      { ...dep(1, "src"), qname: "Square", start: undefined },
+      { ...dep(2, "src"), qname: "Square.area" },
+    ];
+    const g = new ScriptedReader({ target, dependents: [], byName });
+    assert.deepEqual(
+      (await findEntity(g, "r", "Square")).map((e) => [e.qname, "start" in e]),
+      [["Square", false]],
+    );
+    assert.deepEqual(
+      (await findEntity(g, "r", "squ")).map((e) => e.qname),
+      ["Square", "Square.area"],
+    );
+  });
+});
+
+describe("cypherRead and store identity", () => {
+  test("cypherRead binds the repo and caps rows and time", async () => {
+    const g = new ScriptedReader({ target, dependents: [] });
+    assert.deepEqual(await cypherRead(g, "r", "MATCH (n) RETURN n", { x: 1 }), [{ ok: 1 }]);
+    assert.deepEqual(g.raw, [{ query: "MATCH (n) RETURN n", params: { x: 1, repo: "r" } }]);
+  });
+
+  test("storeKey identifies the target and the projection version", () => {
+    assert.equal(storeKey(undefined), null);
+    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p1");
+    assert.equal(
+      storeKey({ kind: "neo4j", neo4j: { uri: "bolt://h:1", user: "u", password: "p", database: "db" } }),
+      "bolt://h:1/db#p1",
+    );
+  });
+});

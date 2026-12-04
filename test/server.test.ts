@@ -85,7 +85,7 @@ describe("MCP protocol surface", () => {
   test("server identity and capabilities", async (t) => {
     const { client } = await setup(t);
     assert.deepEqual(client.getServerVersion(), { name: SERVER_NAME, version: SERVER_VERSION });
-    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.3.0-hardened" });
+    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.4.0-hardened" });
     assert.deepEqual(client.getServerCapabilities(), { tools: {} });
   });
 

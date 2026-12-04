@@ -5,6 +5,7 @@
 # end up in .mcp.json.
 #
 # Usage: scripts/claude-register <project-dir> [repo-id]
+#   CODEGRAPH_BACKEND=ladybug scripts/claude-register <project-dir>   # embedded store, no Neo4j server
 set -euo pipefail
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then
@@ -21,14 +22,11 @@ DIST="$HERE/dist/index.js"
 command -v claude >/dev/null || { echo "claude CLI not found" >&2; exit 1; }
 
 ENV_ARGS=()
-if [[ $# -eq 2 ]]; then ENV_ARGS=(-e "CODEGRAPH_REPO_ID=$2"); fi
+if [[ $# -eq 2 ]]; then ENV_ARGS+=(-e "CODEGRAPH_REPO_ID=$2"); export CODEGRAPH_REPO_ID="$2"; fi
+if [[ -n "${CODEGRAPH_BACKEND:-}" ]]; then ENV_ARGS+=(-e "CODEGRAPH_BACKEND=$CODEGRAPH_BACKEND"); fi
 
 cd "$PROJECT"
 claude mcp remove --scope project codegraph >/dev/null 2>&1 || true
-claude mcp add --scope project "${ENV_ARGS[@]}" codegraph -- "$NODE" "$DIST" "$PROJECT"
-if [[ $# -eq 2 ]]; then
-  CODEGRAPH_REPO_ID="$2" "$NODE" "$DIST" --sync "$PROJECT"
-else
-  "$NODE" "$DIST" --sync "$PROJECT"
-fi
+claude mcp add --scope project ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} codegraph -- "$NODE" "$DIST" "$PROJECT"
+"$NODE" "$DIST" --sync "$PROJECT"
 echo "Registered. Add the snippet from $HERE/docs/claude-code.md to $PROJECT/CLAUDE.md."

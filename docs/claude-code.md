@@ -2,6 +2,11 @@
 
 ## Setup (once per machine)
 
+Embedded store (LadybugDB, no server): nothing to set up besides `npm ci && npm run build`; register projects
+with `CODEGRAPH_BACKEND=ladybug scripts/claude-register …`.
+
+Neo4j (server; adds Neo4j Browser/Bloom):
+
 ```sh
 cp docker/.env.example docker/.env            # set NEO4J_PASSWORD
 docker compose -f docker/compose.yml --env-file docker/.env up -d
@@ -12,7 +17,8 @@ npm ci && npm run build
 ## Per project
 
 ```sh
-scripts/claude-register /path/to/project [repo-id]   # writes .mcp.json, indexes, loads Neo4j
+scripts/claude-register /path/to/project [repo-id]   # writes .mcp.json, indexes, loads the store
+CODEGRAPH_BACKEND=ladybug scripts/claude-register /path/to/project   # same, embedded store
 ```
 
 Then paste this into the project's `CLAUDE.md`:
@@ -20,7 +26,7 @@ Then paste this into the project's `CLAUDE.md`:
 ```markdown
 ## Code graph (MCP server `codegraph`)
 
-A Neo4j graph of this repo (functions, classes, calls, references, inheritance, imports, git churn
+A graph of this repo (functions, classes, calls, references, inheritance, imports, git churn
 and co-change) is available through the `codegraph` MCP tools. It re-indexes itself when files change.
 
 - **Planning a feature or bugfix**: call `estimate_change` with the entities/files you expect to touch.

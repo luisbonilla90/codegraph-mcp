@@ -5,12 +5,14 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { type Config, indexPathFor } from "./config.ts";
 import { NotFoundError, listEntityRelationships, listFileEntities, loadGraph } from "./graph.ts";
 import { runIndexer } from "./indexer.ts";
-import { type Db, openDb } from "./neo4j.ts";
 import { QueryError, cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "./queries.ts";
+import { UnsafeQueryError } from "./query-guard.ts";
+import type { GraphStore } from "./store.ts";
+import { type StoreConfig, openStore } from "./stores.ts";
 import { type SyncDeps, type SyncResult, ensureFresh } from "./sync.ts";
 
 export const SERVER_NAME = "mcp-server-codegraph";
-export const SERVER_VERSION = "0.3.0-hardened";
+export const SERVER_VERSION = "0.4.0-hardened";
 
 const ListFileEntitiesArgsSchema = z.object({
   path: z.string().describe("relative path of the file"),
@@ -46,7 +48,10 @@ const EstimateArgsSchema = z.object({
 });
 const TestsForArgsSchema = z.object({ path: TargetSchema.shape.path, name: TargetSchema.shape.name });
 const CypherArgsSchema = z.object({
-  query: z.string().min(1).describe("read-only Cypher; always filter by repo: $repo is bound to this repository"),
+  query: z
+    .string()
+    .min(1)
+    .describe("read-only Cypher in the active backend's dialect; $repo is bound to this repository"),
   params: z.record(z.unknown()).optional(),
 });
 
@@ -74,44 +79,45 @@ export const TOOLS = [
   {
     name: "find_entity",
     description:
-      "Neo4j code graph: find functions/classes/methods/types by name or qualified name (Class.method) across the repo. Returns file, line range, kind, size (loc), cyclomatic complexity, fan-in/out and whether it is exported. Use instead of grep to locate a symbol.",
+      "Code graph: find functions/classes/methods/types by name or qualified name (Class.method) across the repo. Returns file, line range, kind, size (loc), cyclomatic complexity, fan-in/out and whether it is exported. Use instead of grep to locate a symbol.",
     inputSchema: zodToJsonSchema(FindEntityArgsSchema) as ToolInput,
   },
   {
     name: "impact",
     description:
-      "Neo4j code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. Call before editing shared code.",
+      "Code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. Call before editing shared code.",
     inputSchema: zodToJsonSchema(ImpactArgsSchema) as ToolInput,
   },
   {
     name: "dependencies",
     description:
-      "Neo4j code graph: what an entity (or file) depends on — callees, referenced types, base classes (transitively), imported files and external packages. Use to understand context before modifying or moving code.",
+      "Code graph: what an entity (or file) depends on — callees, referenced types, base classes (transitively), imported files and external packages. Use to understand context before modifying or moving code.",
     inputSchema: zodToJsonSchema(DependenciesArgsSchema) as ToolInput,
   },
   {
     name: "estimate_change",
     description:
-      "Neo4j code graph: estimate the size/risk of a change touching the given targets. Returns raw signals (dependents, files, modules crossed, exported API, complexity, test coverage, git churn, hidden co-change coupling), an uncalibrated S/M/L/XL size with reasons, and the tests to run. Call when planning a feature or bugfix.",
+      "Code graph: estimate the size/risk of a change touching the given targets. Returns raw signals (dependents, files, modules crossed, exported API, complexity, test coverage, git churn, hidden co-change coupling), an uncalibrated S/M/L/XL size with reasons, and the tests to run. Call when planning a feature or bugfix.",
     inputSchema: zodToJsonSchema(EstimateArgsSchema) as ToolInput,
   },
   {
     name: "tests_for",
     description:
-      "Neo4j code graph: test files that exercise an entity or file (via calls, references or imports). Use to pick which tests to run after a change.",
+      "Code graph: test files that exercise an entity or file (via calls, references or imports). Use to pick which tests to run after a change.",
     inputSchema: zodToJsonSchema(TestsForArgsSchema) as ToolInput,
   },
   {
     name: "cypher_read",
     description:
-      "Neo4j code graph: run a read-only Cypher query (writes are rejected, 10 s timeout, 200 rows). Nodes are :CodeNode with labels File/Function/Method/Class/Interface/Type/Enum/Folder and properties repo, file, name, qname, kind, start, end, loc, cc, exported, fanIn, fanOut, isTest, module, commits, churn. Relationships: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, IMPORTS, CO_CHANGES {count}. Filter with {repo: $repo}.",
+      "Code graph: run a read-only Cypher query (writes, LOAD/COPY/INSTALL and procedures other than schema listing are rejected; 10 s timeout, 200 rows). Filter by repo with $repo. Neo4j backend: nodes :CodeNode plus a kind label (File/Function/Method/Class/Interface/Type/Enum/Folder) with properties repo, file, name, qname, kind, start, end, loc, cc, exported, fanIn, fanOut, isTest, module, commits, churn. LadybugDB backend: a single :CodeNode table (filter on kind instead of labels; startLine/endLine instead of start/end) and one database per repo. Relationships in both: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, OVERRIDES, IMPORTS, CO_CHANGES {count}.",
+
     inputSchema: zodToJsonSchema(CypherArgsSchema) as ToolInput,
   },
 ];
 
-export type ServerDeps = { openDb: (c: NonNullable<Config["neo4j"]>) => Db; sync?: SyncDeps };
+export type ServerDeps = { store: (c: StoreConfig) => Promise<GraphStore>; sync?: SyncDeps };
 
-const defaultServerDeps: ServerDeps = { openDb: (c) => openDb(c) };
+const defaultServerDeps: ServerDeps = { store: openStore };
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -124,18 +130,19 @@ function parse<T>(schema: z.ZodType<T>, tool: string, args: unknown): T {
   return parsed.data;
 }
 
-/** Brings the graph up to date, then runs `fn` against Neo4j. */
-async function withGraph<T>(config: Config, deps: ServerDeps, fn: (db: Db, repo: string) => Promise<T>): Promise<T> {
-  if (!config.neo4j) {
-    throw new Error("Neo4j is not configured: set NEO4J_PASSWORD (env or $CODEGRAPH_HOME/neo4j.env).");
-  }
+export const NO_STORE_MESSAGE =
+  "No graph store configured: set CODEGRAPH_BACKEND=ladybug (embedded, no server) or NEO4J_PASSWORD " +
+  "(env or $CODEGRAPH_HOME/neo4j.env) for Neo4j.";
+
+/** Brings the graph up to date, then runs `fn` against the configured store (reused across calls). */
+async function withGraph<T>(
+  config: Config,
+  deps: ServerDeps,
+  fn: (g: GraphStore, repo: string) => Promise<T>,
+): Promise<T> {
+  if (!config.store) throw new Error(NO_STORE_MESSAGE);
   await ensureFresh(config, {}, deps.sync);
-  const db = deps.openDb(config.neo4j);
-  try {
-    return await fn(db, config.repoId);
-  } finally {
-    await db.close();
-  }
+  return fn(await deps.store(config.store), config.repoId);
 }
 
 const json = (value: unknown): ToolResult => text(JSON.stringify(value, null, 1));
@@ -147,7 +154,7 @@ function syncSummary(r: SyncResult): string {
         .map(([k, v]) => `${k}=${v}`)
         .join(" ")
     : "";
-  const neo = p ? `\nNeo4j: nodes=${p.nodes} ${rels}` : "";
+  const neo = p ? `\nGraph store: nodes=${p.nodes} ${rels}` : "";
   return `Indexed (${r.reason ?? r.status}) in ${r.ms}ms: files=${r.files ?? "?"} entities=${r.entities ?? "?"}${neo}`;
 }
 
@@ -160,45 +167,45 @@ export async function callTool(
   try {
     switch (name) {
       case "index": {
-        if (config.neo4j) return text(syncSummary(await ensureFresh(config, { force: true }, deps.sync)));
+        if (config.store) return text(syncSummary(await ensureFresh(config, { force: true }, deps.sync)));
         const { stdout, stderr } = await runIndexer(config, indexPathFor(config));
         return text(`Indexed.\nstdout: ${stdout}\nstderr: ${stderr}`);
       }
 
       case "find_entity": {
         const a = parse(FindEntityArgsSchema, name, toolArgs);
-        return json(await withGraph(config, deps, (db, repo) => findEntity(db, repo, a.name)));
+        return json(await withGraph(config, deps, (g, repo) => findEntity(g, repo, a.name)));
       }
 
       case "impact": {
         const a = parse(ImpactArgsSchema, name, toolArgs);
         return json(
-          await withGraph(config, deps, (db, repo) => impact(db, repo, [{ path: a.path, name: a.name }], a.depth ?? 3)),
+          await withGraph(config, deps, (g, repo) => impact(g, repo, [{ path: a.path, name: a.name }], a.depth ?? 3)),
         );
       }
 
       case "dependencies": {
         const a = parse(DependenciesArgsSchema, name, toolArgs);
         return json(
-          await withGraph(config, deps, (db, repo) =>
-            dependencies(db, repo, [{ path: a.path, name: a.name }], a.depth ?? 2),
+          await withGraph(config, deps, (g, repo) =>
+            dependencies(g, repo, [{ path: a.path, name: a.name }], a.depth ?? 2),
           ),
         );
       }
 
       case "estimate_change": {
         const a = parse(EstimateArgsSchema, name, toolArgs);
-        return json(await withGraph(config, deps, (db, repo) => estimateChange(db, repo, a.targets, a.depth ?? 3)));
+        return json(await withGraph(config, deps, (g, repo) => estimateChange(g, repo, a.targets, a.depth ?? 3)));
       }
 
       case "tests_for": {
         const a = parse(TestsForArgsSchema, name, toolArgs);
-        return json(await withGraph(config, deps, (db, repo) => testsFor(db, repo, [{ path: a.path, name: a.name }])));
+        return json(await withGraph(config, deps, (g, repo) => testsFor(g, repo, [{ path: a.path, name: a.name }])));
       }
 
       case "cypher_read": {
         const a = parse(CypherArgsSchema, name, toolArgs);
-        return json(await withGraph(config, deps, (db, repo) => cypherRead(db, a.query, { ...a.params, repo })));
+        return json(await withGraph(config, deps, (g, repo) => cypherRead(g, repo, a.query, a.params ?? {})));
       }
 
       case "list_file_entities": {
@@ -219,7 +226,9 @@ export async function callTool(
         return text(`Unknown tool: ${name}`, true);
     }
   } catch (error) {
-    if (error instanceof NotFoundError || error instanceof QueryError) return text(error.message, true);
+    if (error instanceof NotFoundError || error instanceof QueryError || error instanceof UnsafeQueryError) {
+      return text(error.message, true);
+    }
     const msg = error instanceof Error ? error.message : String(error);
     return text(`Error: ${msg}`, true);
   }

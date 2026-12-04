@@ -4,17 +4,19 @@ import { type Config, indexPathFor, repoHash } from "./config.ts";
 import { readHistory } from "./git.ts";
 import type { Graph } from "./graph.ts";
 import { runIndexer, writeFileAtomic } from "./indexer.ts";
-import { type Db, type ProjectionStats, loadProjection, openDb } from "./neo4j.ts";
+import { type ProjectionStats, buildProjection, projectionStats } from "./projection.ts";
+import type { GraphStore } from "./store.ts";
+import { type StoreConfig, openStore, storeKey } from "./stores.ts";
 import { GENERATOR, buildIndex } from "./ts-indexer.ts";
 import { walkSources } from "./walk.ts";
 
-// Keeps the JSON index and its Neo4j projection in step with the working tree. Before a
+// Keeps the JSON index and its graph-store projection in step with the working tree. Before a
 // graph query the tree is stat-ed (cheap); only when a file was added, removed or changed
-// (size/mtime), or HEAD moved, is the repo re-indexed and Neo4j reloaded. A lock file
+// (size/mtime), or HEAD moved, is the repo re-indexed and the store reloaded. A lock file
 // serializes work across processes (several MCP servers on one repo); within a process,
 // concurrent callers share the same in-flight sync.
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 export const LOCK_STALE_MS = 15 * 60 * 1000;
 export const LOCK_WAIT_MS = 20 * 60 * 1000;
 /** A freshness check this recent is trusted without re-walking the tree. */
@@ -26,7 +28,7 @@ type State = {
   repoId: string;
   manifest: Record<string, [number, number]>;
   head: string | null;
-  neo4j: string | null;
+  store: string | null;
 };
 
 export type SyncResult = {
@@ -38,8 +40,8 @@ export type SyncResult = {
   projection?: ProjectionStats;
 };
 
-export type SyncDeps = { openDb: (c: NonNullable<Config["neo4j"]>) => Db; now: () => number };
-const defaultDeps: SyncDeps = { openDb: (c) => openDb(c), now: () => Date.now() };
+export type SyncDeps = { store: (c: StoreConfig) => Promise<GraphStore>; now: () => number };
+const defaultDeps: SyncDeps = { store: openStore, now: () => Date.now() };
 
 export function statePathFor(config: Config): string {
   return join(config.indexDir, `${repoHash(config.directory)}.state.json`);
@@ -115,19 +117,11 @@ function sameManifest(a: Record<string, [number, number]>, b: Record<string, [nu
   return ka.every((k) => b[k] !== undefined && b[k][0] === a[k][0] && b[k][1] === a[k][1]);
 }
 
-async function repoLoaded(db: Db, repo: string): Promise<boolean> {
-  try {
-    return (await db.read("MATCH (r:CodeRepo {id: $repo}) RETURN r.id AS id", { repo })).length > 0;
-  } finally {
-    await db.close();
-  }
-}
-
 const inFlight = new Map<string, Promise<SyncResult>>();
 const lastCheck = new Map<string, number>();
 
 /**
- * Makes sure the index (and the Neo4j projection, when configured) reflects the working tree.
+ * Makes sure the index (and the graph-store projection, when configured) reflects the working tree.
  * `force` re-indexes unconditionally.
  */
 export function ensureFresh(
@@ -163,7 +157,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
     const manifest = manifestOf(config.directory);
     const history = await readHistory(config.directory, (p) => p in manifest);
     const head = history?.head ?? null;
-    const neo4jKey = config.neo4j ? `${config.neo4j.uri}/${config.neo4j.database}` : null;
+    const target = storeKey(config.store);
     const prev = readState(statePath);
     let indexExists = true;
     try {
@@ -179,9 +173,11 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
     else if (prev.generator !== generator || prev.repoId !== config.repoId) reason = "indexer changed";
     else if (!sameManifest(prev.manifest, manifest)) reason = "files changed";
     else if (prev.head !== head) reason = "HEAD moved";
-    else if (prev.neo4j !== neo4jKey) reason = "Neo4j target changed";
-    else if (config.neo4j && !(await repoLoaded(deps.openDb(config.neo4j), config.repoId))) {
-      reason = "repo missing in Neo4j";
+    else if (prev.store !== target) reason = "graph store changed";
+    else if (config.store) {
+      const from = await (await deps.store(config.store)).loadedFrom(config.repoId);
+      if (from === null) reason = "repo missing in graph store";
+      else if (from !== config.directory) reason = "repo id loaded from another directory";
     }
     if (!reason) return { status: "fresh", ms: deps.now() - t0 };
 
@@ -195,13 +191,11 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
     }
 
     let projection: ProjectionStats | undefined;
-    if (config.neo4j) {
-      const db = deps.openDb(config.neo4j);
-      try {
-        projection = await loadProjection(db, graph, config.repoId, history);
-      } finally {
-        await db.close();
-      }
+    if (config.store) {
+      const p = buildProjection(graph, config.repoId, history);
+      p.meta.path = config.directory; // identifies the checkout (two clones may share a repo id)
+      await (await deps.store(config.store)).replaceRepo(p);
+      projection = projectionStats(p);
     }
     const state: State = {
       version: STATE_VERSION,
@@ -209,7 +203,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
       repoId: config.repoId,
       manifest,
       head,
-      neo4j: neo4jKey,
+      store: target,
     };
     writeFileAtomic(statePath, JSON.stringify(state));
     return {

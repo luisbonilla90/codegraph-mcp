@@ -1,36 +1,15 @@
-import type { Db, Row } from "./neo4j.ts";
+import type { EntityRow, GraphReader, RawQueryPort, Row } from "./store.ts";
 
-// Curated read-only queries behind the MCP tools. Results are compact (counts first, then
-// capped lists) so they cost the model few tokens. Traversals are breadth-first, one hop per
-// query, bounded by depth and node caps, so they stay fast on dense graphs.
+// Domain queries behind the MCP tools, written against the GraphReader port (no query
+// dialect here). Results are compact (counts first, then capped lists) so they cost the model
+// few tokens. Traversals are breadth-first, one hop per store call, bounded by depth and node caps.
 
-export const CODE_EDGES = ["CALLS", "REFERENCES", "EXTENDS", "IMPLEMENTS"] as const;
-const EDGE_PATTERN = CODE_EDGES.join("|");
+export { CODE_EDGES, type EntityRow } from "./store.ts";
 export const MAX_DEPTH = 5;
 export const MAX_VISITED = 2000;
 export const LIST_CAP = 60;
 
 export class QueryError extends Error {}
-
-export type EntityRow = {
-  id: string;
-  kind: string;
-  file: string;
-  qname: string;
-  start?: number;
-  end?: number;
-  loc?: number;
-  cc?: number;
-  exported?: boolean;
-  fanIn?: number;
-  fanOut?: number;
-  isTest?: boolean;
-  module?: string;
-};
-
-const ENTITY_FIELDS =
-  "n.id AS id, n.kind AS kind, n.file AS file, coalesce(n.qname, n.name) AS qname, n.start AS start, n.end AS end, " +
-  "n.loc AS loc, n.cc AS cc, n.exported AS exported, n.fanIn AS fanIn, n.fanOut AS fanOut, n.isTest AS isTest, n.module AS module";
 
 function clean<T extends Row>(row: T): T {
   const out: Row = {};
@@ -48,65 +27,40 @@ function sortRows<T extends { file?: string; start?: number; qname?: string }>(r
 }
 
 /** Entities whose name or qualified name is `name` (exact; falls back to case-insensitive substring). */
-export async function findEntity(db: Db, repo: string, name: string, limit = 25): Promise<EntityRow[]> {
-  // Integer literal, not a parameter: JS numbers travel as floats and LIMIT rejects 25.0.
+export async function findEntity(g: GraphReader, repo: string, name: string, limit = 25): Promise<EntityRow[]> {
   const lim = Math.max(1, Math.min(200, Math.trunc(limit)));
-  const exact = await db.read(
-    `MATCH (n:CodeNode {repo: $repo}) WHERE n.kind <> 'Folder' AND (n.name = $name OR n.qname = $name)
-     RETURN ${ENTITY_FIELDS} ORDER BY file, start LIMIT ${lim}`,
-    { repo, name },
-  );
-  if (exact.length > 0) return exact.map((r) => clean(r as EntityRow));
-  const fuzzy = await db.read(
-    `MATCH (n:CodeNode {repo: $repo}) WHERE n.kind <> 'Folder' AND toLower(coalesce(n.qname, n.name)) CONTAINS toLower($name)
-     RETURN ${ENTITY_FIELDS} ORDER BY size(coalesce(n.qname, n.name)), file LIMIT ${lim}`,
-    { repo, name },
-  );
-  return fuzzy.map((r) => clean(r as EntityRow));
+  const exact = await g.findByName(repo, name, lim);
+  if (exact.length > 0) return exact.map(clean);
+  return (await g.searchByName(repo, name, lim)).map(clean);
 }
 
 export type Target = { path: string; name?: string };
 
 /** Resolves {path, name?} to entity rows: the named entity (name or qualified name) or, without a name, the file. */
-export async function resolveTargets(db: Db, repo: string, targets: Target[]): Promise<EntityRow[]> {
+export async function resolveTargets(g: GraphReader, repo: string, targets: Target[]): Promise<EntityRow[]> {
   const out: EntityRow[] = [];
   for (const t of targets) {
-    const rows = t.name
-      ? await db.read(
-          `MATCH (n:CodeNode {repo: $repo, file: $path}) WHERE n.kind <> 'File' AND (n.name = $name OR n.qname = $name)
-           RETURN ${ENTITY_FIELDS} ORDER BY start`,
-          { repo, path: t.path, name: t.name },
-        )
-      : await db.read(`MATCH (n:CodeNode:File {repo: $repo, file: $path}) RETURN ${ENTITY_FIELDS}`, {
-          repo,
-          path: t.path,
-        });
+    const rows = t.name ? await g.entitiesNamed(repo, t.path, t.name) : await g.fileNode(repo, t.path);
     if (rows.length === 0) {
       throw new QueryError(t.name ? `Entity not found: ${t.name} in ${t.path}` : `File not found: ${t.path}`);
     }
-    out.push(...rows.map((r) => clean(r as EntityRow)));
+    out.push(...rows.map(clean));
   }
   return out;
 }
 
 /** Ids to traverse from: entities as given; a file target expands to the file and everything it declares. */
-async function seedIds(db: Db, repo: string, targets: EntityRow[]): Promise<string[]> {
+async function seedIds(g: GraphReader, repo: string, targets: EntityRow[]): Promise<string[]> {
   const ids = new Set(targets.map((t) => t.id));
   const files = targets.filter((t) => t.kind === "File").map((t) => t.file);
-  if (files.length > 0) {
-    const rows = await db.read("MATCH (n:CodeNode {repo: $repo}) WHERE n.file IN $files RETURN n.id AS id", {
-      repo,
-      files,
-    });
-    for (const r of rows) ids.add(r.id as string);
-  }
+  if (files.length > 0) for (const id of await g.idsInFiles(repo, files)) ids.add(id);
   return [...ids];
 }
 
 type Reached = EntityRow & { distance: number; via: string };
 
 async function bfs(
-  db: Db,
+  g: GraphReader,
   repo: string,
   seeds: string[],
   direction: "in" | "out",
@@ -118,34 +72,20 @@ async function bfs(
   let truncated = false;
   // Dependents ("in"): whoever calls/references/extends t, plus the base method t overrides
   // (its callers may dispatch to t). Dependencies ("out"): what t uses, plus overrides of t.
-  const [edge, override] =
-    direction === "in"
-      ? [`(n:CodeNode)-[r:${EDGE_PATTERN}]->(t:CodeNode)`, "(t:CodeNode)-[r:OVERRIDES]->(n:CodeNode)"]
-      : [`(t:CodeNode)-[r:${EDGE_PATTERN}]->(n:CodeNode)`, "(n:CodeNode)-[r:OVERRIDES]->(t:CodeNode)"];
   for (let d = 1; d <= depth && frontier.length > 0; d++) {
-    const rows = await db.read(
-      `UNWIND $frontier AS tid
-       CALL (tid) {
-         MATCH ${edge} WHERE t.id = tid RETURN n, type(r) AS via
-         UNION
-         MATCH ${override} WHERE t.id = tid RETURN n, type(r) AS via
-       }
-       WITH n, collect(DISTINCT via) AS vias WHERE n.repo = $repo
-       RETURN ${ENTITY_FIELDS}, vias[0] AS via`,
-      { frontier, repo },
-      { maxRows: MAX_VISITED * 2 },
-    );
+    const page = MAX_VISITED * 2;
+    const rows = await g.neighbors(repo, frontier, direction, page);
+    if (rows.length >= page) truncated = true; // the store capped this hop
     const next: string[] = [];
     for (const r of rows) {
-      const id = r.id as string;
-      if (visited.has(id)) continue;
+      if (visited.has(r.id)) continue;
       if (visited.size >= MAX_VISITED) {
         truncated = true;
         break;
       }
-      visited.add(id);
-      next.push(id);
-      reached.push(clean({ ...(r as EntityRow), distance: d, via: r.via as string }));
+      visited.add(r.id);
+      next.push(r.id);
+      reached.push(clean({ ...r, distance: d }));
     }
     frontier = next;
   }
@@ -154,7 +94,7 @@ async function bfs(
 
 /** Files that import any of `files`, transitively up to `depth`. */
 async function importers(
-  db: Db,
+  g: GraphReader,
   repo: string,
   files: string[],
   depth: number,
@@ -163,19 +103,13 @@ async function importers(
   const out: { file: string; distance: number; isTest: boolean }[] = [];
   let frontier = files;
   for (let d = 1; d <= depth && frontier.length > 0; d++) {
-    const rows = await db.read(
-      `MATCH (a:CodeNode:File {repo: $repo})-[:IMPORTS]->(b:CodeNode:File {repo: $repo}) WHERE b.file IN $frontier
-       RETURN DISTINCT a.file AS file, coalesce(a.isTest, false) AS isTest`,
-      { repo, frontier },
-      { maxRows: MAX_VISITED },
-    );
+    const rows = await g.importersOf(repo, frontier, MAX_VISITED);
     const next: string[] = [];
     for (const r of rows) {
-      const file = r.file as string;
-      if (seen.has(file)) continue;
-      seen.add(file);
-      next.push(file);
-      out.push({ file, distance: d, isTest: Boolean(r.isTest) });
+      if (seen.has(r.file)) continue;
+      seen.add(r.file);
+      next.push(r.file);
+      out.push({ ...r, distance: d });
     }
     frontier = next;
   }
@@ -211,15 +145,15 @@ export type ImpactResult = {
 };
 
 /** Who depends on the targets: callers/referrers/subclasses (transitive) plus files importing them. */
-export async function impact(db: Db, repo: string, targets: Target[], depth = 3): Promise<ImpactResult> {
+export async function impact(g: GraphReader, repo: string, targets: Target[], depth = 3): Promise<ImpactResult> {
   const d = Math.max(1, Math.min(MAX_DEPTH, Math.trunc(depth)));
-  const resolved = await resolveTargets(db, repo, targets);
-  const seeds = await seedIds(db, repo, resolved);
-  const { reached, truncated } = await bfs(db, repo, seeds, "in", d);
+  const resolved = await resolveTargets(g, repo, targets);
+  const seeds = await seedIds(g, repo, resolved);
+  const { reached, truncated } = await bfs(g, repo, seeds, "in", d);
   const targetFiles = [...new Set(resolved.map((t) => t.file))];
   // Direct importers only: real use further out is already found through calls/references;
   // following imports transitively drags in most of the module graph.
-  const imp = await importers(db, repo, targetFiles, 1);
+  const imp = await importers(g, repo, targetFiles, 1);
   const dependents = reached.filter((r) => !targetFiles.includes(r.file) || r.kind !== "File");
   const fileSet = new Set(dependents.map((r) => r.file).filter((f) => !targetFiles.includes(f)));
   const tests = new Set<string>();
@@ -262,22 +196,19 @@ export type DependenciesResult = {
 };
 
 /** What the targets use: callees/referenced/base types (transitive), imported files and external packages. */
-export async function dependencies(db: Db, repo: string, targets: Target[], depth = 2): Promise<DependenciesResult> {
+export async function dependencies(
+  g: GraphReader,
+  repo: string,
+  targets: Target[],
+  depth = 2,
+): Promise<DependenciesResult> {
   const d = Math.max(1, Math.min(MAX_DEPTH, Math.trunc(depth)));
-  const resolved = await resolveTargets(db, repo, targets);
-  const seeds = await seedIds(db, repo, resolved);
-  const { reached, truncated } = await bfs(db, repo, seeds, "out", d);
+  const resolved = await resolveTargets(g, repo, targets);
+  const seeds = await seedIds(g, repo, resolved);
+  const { reached, truncated } = await bfs(g, repo, seeds, "out", d);
   const targetFiles = [...new Set(resolved.map((t) => t.file))];
-  const imports = await db.read(
-    `MATCH (a:CodeNode:File {repo: $repo})-[:IMPORTS]->(b:CodeNode:File) WHERE a.file IN $files
-     RETURN DISTINCT b.file AS file ORDER BY file`,
-    { repo, files: targetFiles },
-  );
-  const external = await db.read(
-    `MATCH (a:CodeNode:File {repo: $repo}) WHERE a.file IN $files AND a.external IS NOT NULL
-     UNWIND a.external AS pkg RETURN DISTINCT pkg ORDER BY pkg`,
-    { repo, files: targetFiles },
-  );
+  const imports = await g.importsOf(repo, targetFiles);
+  const external = await g.externalPackages(repo, targetFiles);
   const byFile = groupByFile(reached);
   return {
     targets: sortRows(resolved),
@@ -288,8 +219,8 @@ export async function dependencies(db: Db, repo: string, targets: Target[], dept
       truncated,
     },
     byFile: byFile.slice(0, LIST_CAP),
-    importsFiles: imports.map((r) => r.file as string).slice(0, LIST_CAP),
-    externalPackages: external.map((r) => r.pkg as string),
+    importsFiles: imports.slice(0, LIST_CAP),
+    externalPackages: external,
   };
 }
 
@@ -322,8 +253,13 @@ export type EstimateResult = {
  * Raw change-size signals for a set of targets plus an uncalibrated heuristic size. The
  * signals are the product; the size is a starting point to be calibrated against history.
  */
-export async function estimateChange(db: Db, repo: string, targets: Target[], depth = 3): Promise<EstimateResult> {
-  const imp = await impact(db, repo, targets, depth);
+export async function estimateChange(
+  g: GraphReader,
+  repo: string,
+  targets: Target[],
+  depth = 3,
+): Promise<EstimateResult> {
+  const imp = await impact(g, repo, targets, depth);
   const resolved = imp.targets;
   const targetFiles = [...new Set(resolved.map((t) => t.file))];
   const entities = resolved.filter((t) => t.kind !== "File");
@@ -334,24 +270,11 @@ export async function estimateChange(db: Db, repo: string, targets: Target[], de
   const targetModules = new Set(resolved.map((t) => t.module).filter(Boolean));
   const crossModule = imp.summary.modules.filter((m) => !targetModules.has(m));
 
-  const history = await db.read(
-    `MATCH (f:CodeNode:File {repo: $repo}) WHERE f.file IN $files
-     RETURN sum(coalesce(f.commits, 0)) AS commits, sum(coalesce(f.churn, 0)) AS churn`,
-    { repo, files: targetFiles },
-  );
-  const commits = Number(history[0]?.commits ?? 0);
-  const churn = Number(history[0]?.churn ?? 0);
+  const { commits, churn } = await g.fileHistory(repo, targetFiles);
 
   const affected = new Set([...targetFiles, ...imp.byFile.map((g) => g.file), ...imp.importerFiles]);
-  const coupling = await db.read(
-    `MATCH (a:CodeNode:File {repo: $repo})-[c:CO_CHANGES]-(b:CodeNode:File) WHERE a.file IN $files
-     RETURN b.file AS file, max(c.count) AS coChanges ORDER BY coChanges DESC, file LIMIT 50`,
-    { repo, files: targetFiles },
-  );
-  const hiddenCoupling = coupling
-    .filter((r) => !affected.has(r.file as string))
-    .slice(0, 10)
-    .map((r) => ({ file: r.file as string, coChanges: Number(r.coChanges) }));
+  const coupling = await g.coChanges(repo, targetFiles, 50);
+  const hiddenCoupling = coupling.filter((r) => !affected.has(r.file)).slice(0, 10);
 
   let score = 0;
   const reasons: string[] = [];
@@ -425,11 +348,17 @@ export async function estimateChange(db: Db, repo: string, targets: Target[], de
 }
 
 /** Test files that reach the targets through calls/references or (transitive) imports. */
-export async function testsFor(db: Db, repo: string, targets: Target[], depth = 4): Promise<string[]> {
-  return (await impact(db, repo, targets, depth)).tests;
+export async function testsFor(g: GraphReader, repo: string, targets: Target[], depth = 4): Promise<string[]> {
+  return (await impact(g, repo, targets, depth)).tests;
 }
 
-/** Arbitrary read-only Cypher (READ transaction, timeout, row cap). */
-export async function cypherRead(db: Db, query: string, params: Row = {}, maxRows = 200): Promise<Row[]> {
-  return db.read(query, params, { maxRows, timeoutMs: 10_000 });
+/** Ad-hoc read-only query in the backend's dialect (guarded, read-only, timeout, row cap). */
+export function cypherRead(
+  g: RawQueryPort,
+  repo: string,
+  query: string,
+  params: Row = {},
+  maxRows = 200,
+): Promise<Row[]> {
+  return g.rawQuery(repo, query, params, { maxRows, timeoutMs: 10_000 });
 }
