@@ -4,6 +4,7 @@
 // unique repo id and deletes it afterwards.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { chmodSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -155,6 +156,36 @@ describe("git history parsing", () => {
     ]);
   });
 
+  test("binary files count as zero churn, odd headers and ties sort deterministically", () => {
+    const log = ["@@h1", "-\t-\timg.png", "1\t1\ta.ts", "1\t1\tb.ts", "1\t1\tc.ts"];
+    log.push("@@h2\tnotanumber", "1\t1\ta.ts", "1\t1\tb.ts", "1\t1\tc.ts", "junk line");
+    const { files, coChanges } = parseLog(log.join("\n"), () => true);
+    assert.deepEqual(files.get("img.png"), { commits: 1, churn: 0, authors: 1, lastChange: 0 });
+    assert.deepEqual(files.get("a.ts")?.lastChange, 0);
+    assert.deepEqual(
+      coChanges.map((c) => `${c.a}+${c.b}`),
+      ["a.ts+b.ts", "a.ts+c.ts", "b.ts+c.ts"],
+    );
+  });
+
+  test("equal co-change counts are ordered by path whatever the log order", () => {
+    const pairs = [
+      ["c.ts", "d.ts"],
+      ["a.ts", "c.ts"],
+      ["a.ts", "b.ts"],
+      ["b.ts", "d.ts"],
+      ["a.ts", "d.ts"],
+    ];
+    for (const order of [pairs, [...pairs].reverse()]) {
+      const lines: string[] = [];
+      for (const [x, y] of order) for (const h of ["h1", "h2"]) lines.push(`@@${h}\t1\ta`, `1\t1\t${x}`, `1\t1\t${y}`);
+      assert.deepEqual(
+        parseLog(lines.join("\n"), () => true).coChanges.map((c) => `${c.a}+${c.b}`),
+        ["a.ts+b.ts", "a.ts+c.ts", "a.ts+d.ts", "b.ts+d.ts", "c.ts+d.ts"],
+      );
+    }
+  });
+
   test("huge commits are ignored for coupling", () => {
     const lines = ["@@h\t1\ta"];
     for (let i = 0; i < 30; i++) lines.push(`1\t1\tf${i}.ts`);
@@ -184,6 +215,34 @@ describe("git history from a real repository", () => {
     assert.equal(h?.head, await gitHead(root));
     assert.deepEqual(h?.files.get("a.ts")?.commits, 2);
     assert.deepEqual(h?.coChanges, [{ a: "a.ts", b: "b.ts", count: 2 }]);
+  });
+
+  test("works without PATH in the parent env; a broken log still yields the head", async (t) => {
+    const root = tempDir(t);
+    if (await gitHead(root)) return t.skip("tmpdir is inside a git work tree");
+    git(root, "init", "-q");
+    writeFiles(root, { "a.ts": "1\n" });
+    git(root, "add", ".");
+    git(root, "commit", "-qm", "one");
+    const savedPath = process.env.PATH;
+    Reflect.deleteProperty(process.env, "PATH");
+    let head: string | undefined;
+    try {
+      head = await gitHead(root);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    assert.match(head ?? "", /^[0-9a-f]{40}$/);
+    // Corrupt the commit object: rev-parse HEAD still answers, git log fails.
+    const objects = join(root, ".git", "objects", (head as string).slice(0, 2));
+    const obj = join(objects, (head as string).slice(2));
+    chmodSync(objects, 0o700);
+    chmodSync(obj, 0o600);
+    writeFileSync(obj, "garbage");
+    const h = await readHistory(root, () => true);
+    assert.equal(h?.head, head);
+    assert.equal(h?.files.size, 0);
+    assert.deepEqual(h?.coChanges, []);
   });
 });
 

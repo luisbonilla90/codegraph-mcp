@@ -5,7 +5,8 @@ import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { type Config, indexPathFor } from "../src/config.ts";
-import { SERVER_NAME, SERVER_VERSION, createServer } from "../src/server.ts";
+import { SERVER_NAME, SERVER_VERSION, callTool, createServer } from "../src/server.ts";
+import { closeStores } from "../src/stores.ts";
 import { type Behavior, configFor, installFakeBinary, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
@@ -381,5 +382,62 @@ describe("determinism and concurrency", () => {
     assert.deepEqual(JSON.parse(after), [{ name: "replaced", type: "Function", start: 0, end: 0 }]);
     for (const s of seen) assert.ok(s === before || s === after, `unexpected intermediate result: ${s}`);
     assert.ok(seen.has(before), "queries ran while indexing");
+  });
+});
+
+describe("graph tools over an embedded store", () => {
+  test("index summary, queries, depth defaults and argument errors", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    const home = join(base, "home");
+    const fake = installFakeBinary(home);
+    const config = configFor(repo, home, fake, { CODEGRAPH_BACKEND: "ladybug" });
+    t.after(() => closeStores());
+    const client = await connect(t, config);
+    const text = async (name: string, args: Record<string, unknown> = {}) => {
+      const r = (await client.callTool({ name, arguments: args })) as CallResult;
+      return { text: r.content[0].text, isError: r.isError === true };
+    };
+
+    const indexed = await text("index");
+    assert.equal(indexed.isError, false);
+    assert.match(indexed.text, /^Indexed \(forced\) in \d+ms: files=\? entities=\?\nGraph store: nodes=\d+ /);
+
+    const found = await text("find_entity", { name: "run" });
+    assert.equal(found.isError, false);
+    assert.match(found.text, /run/);
+    const target = { path: "src/app.py", name: "helper" };
+    for (const tool of ["impact", "dependencies", "tests_for"]) {
+      const r = await text(tool, target);
+      assert.equal(r.isError, false, `${tool}: ${r.text}`);
+    }
+    const est = await text("estimate_change", { targets: [target] });
+    assert.equal(est.isError, false, est.text);
+    assert.match(est.text, /"size"/);
+    const cy = await text("cypher_read", { query: "MATCH (n:CodeNode {repo: $repo}) RETURN count(n) AS c" });
+    assert.equal(cy.isError, false, cy.text);
+    const cyParams = await text("cypher_read", {
+      query: "MATCH (n:CodeNode {repo: $repo}) WHERE n.name = $n RETURN n.name AS name",
+      params: { n: "helper" },
+    });
+    assert.equal(cyParams.isError, false, cyParams.text);
+    assert.match(cyParams.text, /helper/);
+    const unsafe = await text("cypher_read", { query: "MATCH (n) SET n.x = 1" });
+    assert.equal(unsafe.isError, true);
+    assert.equal((await text("impact", { path: "src/none.py" })).isError, true);
+  });
+
+  test("missing arguments are reported as invalid arguments", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    const home = join(base, "home");
+    const fake = installFakeBinary(home);
+    const config = configFor(repo, home, fake, { CODEGRAPH_BACKEND: "ladybug" });
+    t.after(() => closeStores());
+    const r = await callTool(config, "find_entity", undefined);
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /^Error: Invalid arguments for find_entity/);
   });
 });

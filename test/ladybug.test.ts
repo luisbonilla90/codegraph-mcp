@@ -1,14 +1,17 @@
 // LadybugDB backend: always runs (embedded, temp dirs, no server). Shared store contract plus
 // Ladybug-specific behaviour: typed columns, atomic file swap, reopen on change, read-only guard.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { resolveConfig } from "../src/config.ts";
 import type { Graph } from "../src/graph.ts";
 import { type ColumnType, LadybugStore, dbFileName, plain, toColumns, writerBufferBytes } from "../src/ladybug.ts";
 import { buildProjection } from "../src/projection.ts";
 import { closeStores, openStore } from "../src/stores.ts";
-import { tempDir } from "./helpers.ts";
+import { ensureFresh, resetFreshness, statePathFor } from "../src/sync.ts";
+import { tempDir, writeFiles } from "./helpers.ts";
 import { storeContract } from "./store-contract.ts";
 
 storeContract({
@@ -147,6 +150,9 @@ describe("LadybugStore", () => {
         { s: 2, c: 4 },
       ]);
       assert.deepEqual(await s.rawQuery("r", "RETURN $repo AS r", { repo: "spoofed" }, {}), [{ r: "r" }]);
+      assert.deepEqual(await s.rawQuery("r", "RETURN 1 AS x", {}, { timeoutMs: 5000 }), [{ x: 1 }]);
+      assert.deepEqual(await s.fileHistory("r", ["nothing.ts"]), { commits: 0, churn: 0 });
+      assert.deepEqual(await s.fileHistory("unknown-repo", ["a.ts"]), { commits: 0, churn: 0 });
     } finally {
       await s.close();
     }
@@ -243,5 +249,40 @@ describe("LadybugStore", () => {
     assert.notEqual(await openStore(cfg), a);
     await closeStores();
     assert.equal(existsSync(cfg.dir), false, "nothing is created until a load");
+  });
+});
+
+describe("sync coordination (embedded store)", () => {
+  test("concurrent checks share one run, a forced one does not, and an outdated state file is ignored", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeFiles(repo, { "a.ts": "export const a = 1;\n" });
+    const config = resolveConfig(
+      repo,
+      { CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_REPO_ID: "sync-r", CODEGRAPH_BACKEND: "ladybug" },
+      process.platform,
+      os.homedir(),
+    );
+    t.after(() => closeStores());
+    const first = ensureFresh(config);
+    assert.equal(ensureFresh(config), first, "a check while one is running joins it");
+    const forced = ensureFresh(config, { force: true });
+    assert.notEqual(forced, first, "force starts its own run");
+    const [a, b] = await Promise.all([first, forced]);
+    assert.equal(a.status, "reindexed");
+    assert.equal(b.reason, "forced");
+
+    resetFreshness();
+    assert.equal((await ensureFresh(config)).status, "fresh");
+    const state = JSON.parse(readFileSync(statePathFor(config), "utf-8"));
+    writeFileSync(statePathFor(config), JSON.stringify({ ...state, version: state.version + 100 }));
+    resetFreshness();
+    assert.equal((await ensureFresh(config)).reason, "no previous index");
+    writeFileSync(statePathFor(config), JSON.stringify({ ...state, generator: "other" }));
+    resetFreshness();
+    assert.equal((await ensureFresh(config)).reason, "indexer changed");
+    writeFileSync(statePathFor(config), JSON.stringify({ ...state, store: "elsewhere" }));
+    resetFreshness();
+    assert.equal((await ensureFresh(config)).reason, "graph store changed");
   });
 });

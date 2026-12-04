@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { MAX_FILE_BYTES, MINIFIED_LINE_CHARS, gitListFiles, looksMinified, walkSources } from "../src/walk.ts";
@@ -82,6 +82,88 @@ describe("walkSources", () => {
     assert.deepEqual(
       walkSources(root, false).files.map((f) => f.rel),
       ["a.ts"],
+    );
+  });
+
+  test("symlinks to the root itself or to its parent are not followed", (t) => {
+    const base = tempDir(t);
+    const root = join(base, "repo");
+    writeFiles(root, { "a.ts": "export const a = 1;\n" });
+    writeFiles(base, { "sibling.ts": "export const s = 1;\n" });
+    symlinkSync(root, join(root, "self"));
+    symlinkSync(base, join(root, "up"));
+    symlinkSync(join(root, "gone"), join(root, "broken.ts"));
+    assert.deepEqual(
+      walkSources(root, false).files.map((f) => f.rel),
+      ["a.ts"],
+    );
+  });
+
+  test("a file reached only through several directory aliases is indexed once, deterministically", (t) => {
+    const base = tempDir(t);
+    const root = join(base, "repo");
+    writeFiles(root, { "src/a.ts": "export const a = 1;\n", "src/z.ts": "export const z = 1;\n" });
+    for (const n of ["l3", "l1", "l5", "l2", "l4", "l0"]) symlinkSync(join(root, "src"), join(root, n));
+    const r = walkSources(root, false);
+    assert.deepEqual(
+      r.files.map((f) => f.rel),
+      ["src/a.ts", "src/z.ts"],
+    );
+  });
+
+  test("results and skips are sorted regardless of discovery order", (t) => {
+    const root = tempDir(t);
+    const files: Record<string, string> = {};
+    for (const n of ["m", "c", "x", "a", "q", "e"]) {
+      files[`${n}.ts`] = "export {};\n";
+      files[`${n}.min.js`] = "x\n";
+    }
+    writeFiles(root, files);
+    const r = walkSources(root, false);
+    const rels = r.files.map((f) => f.rel);
+    assert.deepEqual(rels, [...rels].sort());
+    const skipped = r.skipped.map((f) => f.rel);
+    assert.equal(skipped.length, 6);
+    assert.deepEqual(skipped, [...skipped].sort());
+  });
+
+  test("an unreadable directory is skipped, not fatal", (t) => {
+    const root = tempDir(t);
+    writeFiles(root, { "a.ts": "export {};\n", "locked/b.ts": "export {};\n" });
+    if (process.getuid?.() === 0) return t.skip("root bypasses directory permissions");
+    chmodSync(join(root, "locked"), 0o000);
+    try {
+      assert.deepEqual(
+        walkSources(root, false).files.map((f) => f.rel),
+        ["a.ts"],
+      );
+    } finally {
+      chmodSync(join(root, "locked"), 0o700);
+    }
+  });
+
+  test("git mode: symlinks pointing outside or to dangling targets are skipped; works without PATH", (t) => {
+    const base = tempDir(t);
+    const root = join(base, "repo");
+    writeFiles(root, { "a.ts": "export {};\n", "dir/b.ts": "export {};\n" });
+    writeFiles(base, { "outside.ts": "export {};\n" });
+    symlinkSync(join(base, "outside.ts"), join(root, "ext.ts"));
+    symlinkSync(join(root, "gone.ts"), join(root, "dangling.ts"));
+    symlinkSync(join(root, "dir"), join(root, "dirlink.ts"));
+    symlinkSync(join(root, "a.ts"), join(root, "alias.ts"));
+    execFileSync("git", ["init", "-q", root]);
+    const saved = process.env.PATH;
+    Reflect.deleteProperty(process.env, "PATH");
+    let r: ReturnType<typeof walkSources>;
+    try {
+      r = walkSources(root);
+    } finally {
+      process.env.PATH = saved;
+    }
+    assert.equal(r.source, "git");
+    assert.deepEqual(
+      r.files.map((f) => f.rel),
+      ["a.ts", "dir/b.ts"],
     );
   });
 

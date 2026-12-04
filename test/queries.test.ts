@@ -146,6 +146,47 @@ describe("estimateChange heuristic", () => {
     assert.equal(c.summary.truncated, true);
   });
 
+  test("sparse rows: targets sort deterministically, duplicate importers and self-file dependents are folded", async () => {
+    const sparse = { id: "s", kind: "File", file: "src/core/a.ts" } as EntityRow;
+    const rows = [
+      { id: "a", kind: "Function" },
+      { id: "b", kind: "Function", file: "src/core/a.ts" },
+      { id: "c", kind: "Function", file: "src/core/a.ts", start: 4 },
+      { id: "d", kind: "Function", file: "src/core/a.ts", start: 4, qname: "q" },
+      { id: "e", kind: "Function", file: "src/core/a.ts", start: 4, qname: "p" },
+      { id: "f", kind: "Function", file: "src/core/a.ts", start: 2, qname: "z" },
+      { id: "g", kind: "Function", file: "src/core/a.ts" },
+    ] as EntityRow[];
+    class Sparse extends ScriptedReader {
+      async entitiesNamed() {
+        return rows;
+      }
+    }
+    const g = new Sparse({
+      target: sparse,
+      dependents: [],
+      importers: [
+        { file: "src/x.ts", isTest: false },
+        { file: "src/x.ts", isTest: false },
+      ],
+    });
+    const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "n" }]);
+    assert.deepEqual(
+      r.targets.map((t) => t.id),
+      ["a", "b", "g", "f", "c", "e", "d"],
+    );
+    assert.deepEqual(r.importerFiles, ["src/x.ts"]);
+    const e = await estimateChange(g, "r", [{ path: "src/core/a.ts", name: "n" }]);
+    assert.equal(e.signals.targets, 7);
+    // A File-kind dependent living in a target file is not counted as a dependent file.
+    const self = new ScriptedReader({
+      target: { ...target, cc: undefined, loc: undefined },
+      dependents: [{ ...dep(1, "src/core"), kind: "File", file: target.file }],
+    });
+    const s = await impact(self, "r", [{ path: target.file, name: "f" }]);
+    assert.equal(s.summary.files, 0);
+  });
+
   test("findEntity: exact first, then substring; nulls are dropped", async () => {
     const byName = [
       { ...dep(1, "src"), qname: "Square", start: undefined },

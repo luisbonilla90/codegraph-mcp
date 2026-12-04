@@ -8,6 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { type MainDeps, main } from "../src/cli.ts";
 import { USAGE, indexPathFor, resolveConfig } from "../src/config.ts";
+import { closeStores } from "../src/stores.ts";
 import { IS_DARWIN, envFor, fileMode, installFakeBinary, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
@@ -61,6 +62,13 @@ describe("main: server mode", () => {
     assert.equal(await main([repo], d), null);
     assert.equal(servers.length, 1);
     assert.deepEqual(logs, [`MCP Server CodeGraph (hardened) on stdio. sandbox=${IS_DARWIN ? "on" : "off"}`]);
+  });
+
+  test("sandbox=on is reported on darwin", async (t) => {
+    const { repo, env } = setup(t);
+    const { d, logs } = deps(env);
+    assert.equal(await main([repo], { ...d, platform: "darwin" }), null);
+    assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. sandbox=on"]);
   });
 
   test("CODEGRAPH_SANDBOX=0 is reported", async (t) => {
@@ -184,5 +192,26 @@ describe("main: builtin indexer", () => {
       /^Indexed .* as "repo" in \d+ms: files=1 entities=4; no graph store configured \(JSON only\)$/,
     );
     assert.ok(existsSync(indexPathFor(resolveConfig(repo, env, process.platform, os.homedir()))));
+  });
+});
+
+describe("main: with an embedded graph store", () => {
+  test("builtin server reports the store kind", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    const env = { CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_REPO_ID: "r", CODEGRAPH_BACKEND: "ladybug" };
+    const { d, logs } = deps(env);
+    assert.equal(await main([repo], d), null);
+    assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=r store=ladybug"]);
+  });
+
+  test("--sync with a binary indexer loads the store and reports counts", async (t) => {
+    const { repo, home, fake } = setup(t);
+    t.after(() => closeStores());
+    const env = envFor(home, fake, { CODEGRAPH_BACKEND: "ladybug" });
+    const { d, logs } = deps(env);
+    assert.equal(await main(["--sync", repo], d), 0);
+    assert.match(logs[0], /^Indexed .* in \d+ms: files=\? entities=\?; ladybug nodes=\d+ rels=\{/);
   });
 });

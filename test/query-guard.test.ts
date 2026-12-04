@@ -51,6 +51,7 @@ const rejected: [string, RegExp][] = [
   // Settings assignment.
   ["CALL timeout=1", /CALL timeout/],
   ["CALL threads=1", /CALL threads/],
+  ["CALL db.labels = 1", /CALL db\.labels=/],
   // Table functions and other unknown functions.
   ["RETURN READ_CSV('/etc/passwd')", /function READ_CSV/],
   ["MATCH (n) RETURN file_info('/etc')", /function file_info/],
