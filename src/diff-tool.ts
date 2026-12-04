@@ -11,6 +11,8 @@ import { type SyncDeps, defaultSyncDeps, ensureFresh } from "./sync.ts";
 // diff_vs_base: compares the work tree's graph with the graph of the merge-base commit (built
 // from git objects only) and reports what the change touches. No source code is ever returned.
 
+// Code-unit order; callers compare distinct strings only.
+const cmp = (a: string, b: string): number => (a < b ? -1 : 1);
 const MAX_TEST_TARGETS = 50;
 
 export type DiffVsBaseResult = {
@@ -62,13 +64,18 @@ export async function diffVsBase(
     testsCapped = targetsCapped;
     if (targetsCapped) {
       notes.push(
-        `testsToRun is computed from the first ${MAX_TEST_TARGETS} of ${changed.length} added or modified files (sorted by path), so it may miss tests.`,
+        `testsToRun is computed from the first ${MAX_TEST_TARGETS} of ${changed.length} added or modified files (sorted by path), so it may miss tests (added or modified test files are always included).`,
       );
     }
+    // Changed test files are targets themselves (impact never counts a target's own file) and certain:
+    // always included, even when the targets are capped.
+    const testFiles = new Set<string>();
+    for (const n of head.nodes) if (n.type === "File" && n.data?.isTest === true) testFiles.add(n.name as string);
+    const changedTests = changed.filter((p) => testFiles.has(p));
     const targets = changed.slice(0, MAX_TEST_TARGETS).map((path) => ({ path }));
     if (targets.length > 0) {
       const r = await impact(await deps.store(config.store), config.repoId, targets, 4);
-      testsToRun = r.tests;
+      testsToRun = [...new Set([...changedTests, ...r.tests])].sort(cmp);
       testsCapped = testsCapped || r.summary.truncated;
     } else {
       testsToRun = [];
@@ -79,7 +86,7 @@ export async function diffVsBase(
   }
   if (diff.brokenDependents.total > 0) {
     notes.push(
-      "brokenDependents over-reports: an entity moved to another file counts as removed (moves are not detected yet).",
+      "brokenDependents over-reports: an entity moved to another file still counts as removed; only dependents in files unchanged by the branch are listed.",
     );
   }
   if (diff.truncated || testsCapped) {

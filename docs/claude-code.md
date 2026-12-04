@@ -44,6 +44,7 @@ RETURN n.file AS file, n.qname AS qname, n.cc AS cc, f.commits AS commits ORDER 
 
 // Import cycles between files (length 2-4)
 MATCH p = (a:CodeNode)-[:IMPORTS*2..4]->(a) WHERE a.repo = $repo AND a.kind = 'File'
+  AND all(r IN relationships(p) WHERE r.typeOnly IS NULL OR r.typeOnly = false)
 RETURN properties(nodes(p), 'file') AS cycle LIMIT 10
 
 // Most depended-upon entities

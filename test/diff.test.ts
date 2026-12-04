@@ -244,7 +244,7 @@ describe("diffGraphs", () => {
     );
   });
 
-  test("brokenDependents: removed entities still used by surviving sources", () => {
+  test("brokenDependents: only sources in unchanged files; modified or removed sources are not reported", () => {
     const base = graph(
       { "lib.ts": "1", "a.ts": "1", "b.ts": "1", "gone.ts": "1" },
       [
@@ -265,7 +265,7 @@ describe("diffGraphs", () => {
       ],
     );
     const head = graph(
-      { "lib.ts": "2", "a.ts": "2", "b.ts": "1" },
+      { "lib.ts": "2", "a.ts": "1", "b.ts": "2" },
       [
         { id: "other", file: "lib.ts", qname: "other", start: 4 },
         { id: "a", file: "a.ts", qname: "a", start: 0 },
@@ -283,10 +283,11 @@ describe("diffGraphs", () => {
         dependents: [
           { file: "a.ts", kind: "File", qname: "a.ts" },
           { file: "a.ts", kind: "Function", qname: "a", line: 0 },
-          { file: "b.ts", kind: "Function", qname: "b", line: 0 },
         ],
       },
     ]);
+    // b.ts was modified (b no longer calls old), gone.ts was removed: neither is a dependent.
+    assert.equal(d.brokenDependents.total, 1);
   });
 
   test("brokenDependents sort by number of dependents then by entity", () => {

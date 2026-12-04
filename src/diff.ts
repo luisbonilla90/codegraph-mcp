@@ -201,13 +201,14 @@ export function diffGraphs(base: Graph, head: Graph, o: { maxItems?: number } = 
   for (const [k, e] of h.edges) if (!b.edges.has(k)) record(e, "added", b);
   for (const [k, e] of b.edges) if (!h.edges.has(k)) record(e, "removed", h);
 
-  // Dependents in head of entities that no longer exist.
+  // Dependents of entities that no longer exist, left behind in code nobody touched: the source
+  // file has the same sha in base and head (so the source still exists). Sources in added,
+  // modified or removed files were edited, deleted or moved with the change and are not reported.
   const broken = new Map<string, { removed: Ent; dependents: Map<string, Ent> }>();
   for (const e of b.edges.values()) {
-    const live = h.all.get(e.src.key);
-    if (e.tgt.isFile || h.all.has(e.tgt.key) || !live) continue;
+    if (e.tgt.isFile || h.all.has(e.tgt.key) || status.has(e.src.ref.file)) continue;
     const entry = broken.get(e.tgt.key) ?? { removed: e.tgt, dependents: new Map<string, Ent>() };
-    entry.dependents.set(live.key, live);
+    entry.dependents.set(e.src.key, e.src); // unchanged file: same ref in head
     broken.set(e.tgt.key, entry);
   }
   let dependentsTruncated = false;

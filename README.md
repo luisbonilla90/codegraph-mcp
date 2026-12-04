@@ -136,9 +136,9 @@ base sha builds a second full TypeScript program; later calls are a cache hit. B
 
 Limitations: `head.dirty` is computed by hashing sources against the `HEAD` tree, so autocrlf/eol/LFS can show files as
 modified on a clean tree; entities are paired by name and order, so homonyms in one file can produce noise (modified
-entities are pending spike 003); `testsToRun` lists whole changed test-reaching files (cap 50) and over-reports;
+entities are pending spike 003); `testsToRun` lists whole test files reaching the changed files (impact targets capped at 50, over-reports) plus every added or modified test file;
 a subdirectory root whose tsconfig `extends` a file outside it reads that file from the work tree, not the base commit;
-an entity moved to another file appears as removed (and its dependents in `brokenDependents`: over-reported);
+`brokenDependents` lists only dependents left behind in files unchanged by the branch (same sha in base and head), so a reference in an edited file is never reported; an entity moved to another file still counts as removed (over-reported when unchanged code references it);
 a partial or shallow clone without the base objects makes `diff_vs_base` fail (it never fetches);
 in a monorepo, a `node_modules` symlink to a workspace package is read from disk, not from the base commit.
 

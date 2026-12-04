@@ -77,7 +77,7 @@ describe("diffVsBase", () => {
     assert.equal(r.truncated, false);
     assert.deepEqual(r.notes, [
       "testsToRun lists whole test files reaching the changed files; it over-reports.",
-      "brokenDependents over-reports: an entity moved to another file counts as removed (moves are not detected yet).",
+      "brokenDependents over-reports: an entity moved to another file still counts as removed; only dependents in files unchanged by the branch are listed.",
     ]);
     assert.ok(!JSON.stringify(r).includes("return a()"), "no source code in the output");
     const ev = records.find((x) => x.event === "diff");
@@ -86,6 +86,45 @@ describe("diffVsBase", () => {
     assert.equal(ev?.fields.dirty, false);
     assert.equal(ev?.fields.onBase, false);
     assert.ok(records.some((x) => x.event === "index.build" && x.fields.base === true));
+  });
+
+  test("added and modified test files are in testsToRun, even without impact and with capped targets", async (t) => {
+    const { repo, config, deps } = setup(t);
+    writeFiles(repo.root, { "tests/old.test.ts": "export const o = 1;\n" });
+    repo.commit("old test");
+    repo.git("checkout", "-q", "-b", "tests2");
+    writeFiles(repo.root, {
+      "tests/new.test.ts": "export const n = 1;\n",
+      "tests/old.test.ts": "export const o = 2;\n",
+      "src/a.ts": "export function a() { return 5; }\n",
+    });
+    repo.commit("tests");
+    const r = await diffVsBase(config, {}, deps);
+    assert.deepEqual(r.testsToRun, ["tests/a.test.ts", "tests/new.test.ts", "tests/old.test.ts"]);
+
+    // 52 changed files: z-named tests sort after the cap, yet are still included.
+    repo.git("checkout", "-q", "-b", "wide2");
+    const files: Record<string, string> = { "tests/zz.test.ts": "export const z = 1;\n" };
+    for (let i = 0; i < 51; i++) files[`src/w${String(i).padStart(2, "0")}.ts`] = `export const w${i} = ${i};\n`;
+    writeFiles(repo.root, files);
+    repo.commit("wide");
+    resetFreshness();
+    const w = await diffVsBase(config, { base: "main" }, deps);
+    assert.ok(w.notes.some((n) => n.startsWith("testsToRun is computed from the first 50 of ")));
+    assert.ok(w.testsToRun?.includes("tests/zz.test.ts"));
+    assert.ok(w.testsToRun?.includes("tests/new.test.ts"));
+    assert.deepEqual(w.testsToRun, [...(w.testsToRun ?? [])].sort());
+  });
+
+  test("brokenDependents skips dependents in modified files", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("checkout", "-q", "-b", "fix");
+    writeFiles(repo.root, { "src/user.ts": "export function user() { return 3; }\n" });
+    rmSync(join(repo.root, "src/old.ts"));
+    repo.commit("fix");
+    const r = await diffVsBase(config, {}, deps);
+    assert.deepEqual(r.brokenDependents.items, []);
+    assert.ok(!r.notes.some((n) => n.startsWith("brokenDependents")));
   });
 
   test("on the base branch: only uncommitted work, with a note; dirty reflects the work tree", async (t) => {
