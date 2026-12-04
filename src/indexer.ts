@@ -6,6 +6,7 @@ import { verifyBinary } from "./binary.ts";
 import type { Config } from "./config.ts";
 import { buildFilteredView } from "./mirror.ts";
 import { sandboxProfile } from "./sandbox.ts";
+import { buildIndex } from "./ts-indexer.ts";
 
 export type IndexerResult = { stdout: string; stderr: string };
 
@@ -74,7 +75,9 @@ function execBinary(config: Config, viewRoot: string, binaryOutput: string): Pro
 }
 
 /**
- * Runs the verified binary over a filtered mirror of the repo and atomically writes the
+ * Indexes the repo with the configured indexer and atomically writes the graph to `output`.
+ *
+ * Binary indexer: runs the verified binary over a filtered mirror of the repo and atomically writes the
  * relocated graph to `output` (mode 0600). The binary only ever writes inside the index
  * directory (that is all the sandbox allows); the final file is written by this process,
  * so `output` may live anywhere. Temporary views and files are removed on every path.
@@ -83,6 +86,27 @@ export async function runIndexer(config: Config, output: string): Promise<Indexe
   if (!existsSync(config.directory) || !statSync(config.directory).isDirectory()) {
     throw new Error(`Not a directory: ${config.directory}`);
   }
+  if (config.indexer === "builtin") return runBuiltinIndexer(config, output);
+  return runBinaryIndexer(config, output);
+}
+
+/** In-process TypeScript-compiler indexer: no binary, no subprocess, no network. */
+async function runBuiltinIndexer(config: Config, output: string): Promise<IndexerResult> {
+  mkdirSync(config.indexDir, { recursive: true, mode: 0o700 });
+  const graph = buildIndex(config.directory, config.repoId);
+  writeFileAtomic(output, JSON.stringify(graph));
+  const s = graph.stats;
+  const links = Object.entries(s.links)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  const stdout =
+    `files=${s.files} entities=${s.entities} ${links} unresolvedCalls=${s.unresolvedCalls} ` +
+    `externalCalls=${s.externalCalls} skipped=${s.skipped.length} ms=${s.ms}`;
+  const stderr = s.syntaxErrors.map((e) => `syntax error in ${e.file}: ${e.message}`).join("\n");
+  return { stdout, stderr };
+}
+
+async function runBinaryIndexer(config: Config, output: string): Promise<IndexerResult> {
   verifyBinary(config.binaryPath, config.expectedSha256);
   mkdirSync(config.indexDir, { recursive: true, mode: 0o700 });
 

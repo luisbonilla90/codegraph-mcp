@@ -57,10 +57,20 @@ describe("stdio server (dist/index.js)", () => {
     transport.stderr?.on("data", (chunk) => stderr.push(String(chunk)));
     t.after(() => client.close());
 
-    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.2.0-hardened" });
+    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.3.0-hardened" });
     assert.deepEqual(
       (await client.listTools()).tools.map((tool) => tool.name),
-      ["index", "list_file_entities", "list_entity_relationships"],
+      [
+        "index",
+        "list_file_entities",
+        "list_entity_relationships",
+        "find_entity",
+        "impact",
+        "dependencies",
+        "estimate_change",
+        "tests_for",
+        "cypher_read",
+      ],
     );
 
     const call = async (name: string, args: Record<string, unknown> = {}) =>
@@ -86,7 +96,9 @@ describe("stdio server (dist/index.js)", () => {
       { name: "Shape", type: "Class", start: 2, end: 2 },
       { name: "Circle", type: "Class", start: 3, end: 3 },
     ]);
-    const rels = JSON.parse((await call("list_entity_relationships", { path: "src/util.js", name: "Circle" })).content[0].text);
+    const rels = JSON.parse(
+      (await call("list_entity_relationships", { path: "src/util.js", name: "Circle" })).content[0].text,
+    );
     assert.deepEqual(rels, [
       {
         type: "Inheritance",
@@ -109,11 +121,15 @@ describe("stdio server (dist/index.js)", () => {
   test("concurrent requests over one stdio connection", async (t) => {
     const { repo, env } = setup(t);
     const client = new Client({ name: "e2e", version: "0" });
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [DIST, repo], env, stderr: "pipe" }));
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args: [DIST, repo], env, stderr: "pipe" }),
+    );
     t.after(() => client.close());
     await client.callTool({ name: "index", arguments: {} });
     const results = await Promise.all(
-      Array.from({ length: 30 }, () => client.callTool({ name: "list_file_entities", arguments: { path: "src/app.py" } })),
+      Array.from({ length: 30 }, () =>
+        client.callTool({ name: "list_file_entities", arguments: { path: "src/app.py" } }),
+      ),
     );
     for (const r of results) assert.deepEqual(r, results[0]);
   });
@@ -125,7 +141,7 @@ describe("stdio server (dist/index.js)", () => {
     assert.equal(r.stdout, "");
     assert.equal(
       r.stderr,
-      "Usage: mcp-server-codegraph <directory>\n       mcp-server-codegraph --index-only <directory> [<output.json>]\n",
+      "Usage: mcp-server-codegraph <directory>\n       mcp-server-codegraph --index-only <directory> [<output.json>]\n       mcp-server-codegraph --sync <directory>\n",
     );
   });
 
@@ -209,7 +225,11 @@ await import(${JSON.stringify(DIST)});
   test("missing node", async (t) => {
     const { base, env } = setup(t);
     const r = await runScript(["x"], { ...env, CODEGRAPH_NODE: join(base, "no-node") });
-    assert.deepEqual(r, { code: 1, stdout: "", stderr: `node not found at ${join(base, "no-node")} (set CODEGRAPH_NODE)\n` });
+    assert.deepEqual(r, {
+      code: 1,
+      stdout: "",
+      stderr: `node not found at ${join(base, "no-node")} (set CODEGRAPH_NODE)\n`,
+    });
   });
 
   test("missing package", async (t) => {

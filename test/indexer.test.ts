@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { indexPathFor } from "../src/config.ts";
+import { indexPathFor, resolveConfig } from "../src/config.ts";
 import { relocateIndexPaths, runIndexer, writeFileAtomic } from "../src/indexer.ts";
 import {
   type Behavior,
@@ -123,10 +124,14 @@ describe("runIndexer", () => {
   test(`writes the relocated graph (sandbox ${IS_DARWIN ? "on" : "off"})`, async (t) => {
     const { repo, config, output } = setup(t);
     const result = await runIndexer(config, output);
-    assert.deepEqual(result, {
-      stdout: `fake-graph: indexing ${repo} -> ${output}\n`,
-      stderr: "fake-graph: warning\n",
-    }, "binary-reported view/temp paths are rewritten to the repo and the final output");
+    assert.deepEqual(
+      result,
+      {
+        stdout: `fake-graph: indexing ${repo} -> ${output}\n`,
+        stderr: "fake-graph: warning\n",
+      },
+      "binary-reported view/temp paths are rewritten to the repo and the final output",
+    );
 
     const raw = readFileSync(output, "utf-8");
     const graph = JSON.parse(raw) as AnyGraph;
@@ -134,14 +139,11 @@ describe("runIndexer", () => {
     assert.deepEqual(graph.seen, EXPECTED_SEEN, "binary only sees the filtered view");
     assert.ok(!raw.includes("/views/"), "no view path leaks into the index");
     const files = graph.nodes.filter((n: AnyGraph) => n.type === "File");
-    assert.deepEqual(
-      files.map((n: AnyGraph) => [n.name, n.path]).sort(),
-      [
-        ["lib.rs", join(repo, "lib.rs")],
-        ["src/app.py", join(repo, "src/app.py")],
-        ["src/util.js", join(repo, "src/util.js")],
-      ],
-    );
+    assert.deepEqual(files.map((n: AnyGraph) => [n.name, n.path]).sort(), [
+      ["lib.rs", join(repo, "lib.rs")],
+      ["src/app.py", join(repo, "src/app.py")],
+      ["src/util.js", join(repo, "src/util.js")],
+    ]);
     assert.equal(fileMode(output), 0o600);
     assert.equal(fileMode(config.indexDir), 0o700);
     assertNoLeftovers(config, [output.split("/").pop() as string]);
@@ -239,7 +241,10 @@ describe("runIndexer", () => {
       assert.deepEqual(graph.seen, [`only_in_${i}.py`]);
       assert.equal(graph.path, c.directory);
     });
-    assertNoLeftovers(repos[0], repos.map((c) => indexPathFor(c).split("/").pop() as string));
+    assertNoLeftovers(
+      repos[0],
+      repos.map((c) => indexPathFor(c).split("/").pop() as string),
+    );
   });
 });
 
@@ -280,5 +285,32 @@ describe("binary isolation", () => {
     assert.equal(p.write, "ok");
     assert.equal(p.network, "ok");
     assert.ok(existsSync(writePath));
+  });
+});
+
+describe("runIndexer (builtin)", () => {
+  test("indexes in-process, writes 0600 JSON and summarizes; syntax errors go to stderr", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeFiles(repo, { "a.ts": "export function a() { return b(); }\nfunction b() {}\n", "bad.ts": "function (\n" });
+    const config = resolveConfig(repo, { CODEGRAPH_HOME: join(base, "home") }, process.platform, os.homedir());
+    const output = join(base, "out.json");
+    const r = await runIndexer(config, output);
+    assert.match(
+      r.stdout,
+      /^files=2 entities=2 Call=1 Reference=0 Inheritance=0 Implementation=0 Override=0 Import=0 /,
+    );
+    assert.match(r.stderr, /^syntax error in bad\.ts: /);
+    assert.equal(fileMode(output), 0o600);
+    const g = readJson(output) as { generator: string; nodes: unknown[] };
+    assert.equal(g.generator, "codegraph-builtin/1");
+  });
+
+  test("clean repo: empty stderr", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeFiles(repo, { "a.ts": "export const a = 1;\n" });
+    const config = resolveConfig(repo, { CODEGRAPH_HOME: join(base, "home") }, process.platform, os.homedir());
+    assert.equal((await runIndexer(config, join(base, "o.json"))).stderr, "");
   });
 });

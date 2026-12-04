@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { join, normalize, resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, join, normalize, resolve } from "node:path";
 
 // SHA-256 of https://github.com/CartographAI/graph/releases/download/v0.1.0/graph
 // (Mach-O arm64), verified 2026-11-17. Override only if you build/verify your own binary.
@@ -11,13 +11,24 @@ export const DEFAULT_INDEX_TIMEOUT_MS = 10 * 60 * 1000;
 export const USAGE = [
   "Usage: mcp-server-codegraph <directory>",
   "       mcp-server-codegraph --index-only <directory> [<output.json>]",
+  "       mcp-server-codegraph --sync <directory>",
 ].join("\n");
 
 export class UsageError extends Error {}
 
+export type IndexerKind = "builtin" | "binary";
+
+export type Neo4jConfig = { uri: string; user: string; password: string; database: string };
+
 export type Config = {
   /** Absolute, normalized path of the repository to index. */
   directory: string;
+  /** Logical repository id (CODEGRAPH_REPO_ID, default: directory basename). Part of every node id. */
+  repoId: string;
+  /** "builtin" (in-process TypeScript-compiler indexer, default) or "binary" (pinned external `graph`). */
+  indexer: IndexerKind;
+  /** Neo4j projection; undefined when no password is configured. */
+  neo4j?: Neo4jConfig;
   /** CODEGRAPH_HOME: holds bin/, indexes/ and views/. */
   homeDir: string;
   binaryPath: string;
@@ -28,7 +39,57 @@ export type Config = {
   timeoutMs: number;
 };
 
-export type Cli = { mode: "server"; config: Config } | { mode: "index-only"; config: Config; output: string };
+export type Cli =
+  | { mode: "server"; config: Config }
+  | { mode: "index-only"; config: Config; output: string }
+  | { mode: "sync"; config: Config };
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+/** Reads KEY=VALUE lines (comments and blanks ignored). Missing file: empty object. */
+export function readEnvFile(path: string): Record<string, string> {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf-8");
+  } catch {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    out[line.slice(0, eq).trim()] = line
+      .slice(eq + 1)
+      .trim()
+      .replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return out;
+}
+
+/**
+ * Neo4j settings: process env first, then $CODEGRAPH_HOME/neo4j.env (keeps the password out
+ * of MCP client configs). Only loopback hosts are accepted unless CODEGRAPH_NEO4J_ALLOW_REMOTE=1,
+ * so the graph (entity names, paths) never leaves the machine by accident.
+ */
+export function resolveNeo4j(env: Record<string, string | undefined>, homeDir: string): Neo4jConfig | undefined {
+  const file = readEnvFile(join(homeDir, "neo4j.env"));
+  const get = (k: string) => env[k] ?? file[k];
+  const password = get("NEO4J_PASSWORD");
+  if (!password) return undefined;
+  const uri = get("NEO4J_URI") ?? "bolt://127.0.0.1:7707";
+  let host: string;
+  try {
+    host = new URL(uri).hostname;
+  } catch {
+    throw new UsageError(`NEO4J_URI is not a valid URI: "${uri}"`);
+  }
+  if (!LOOPBACK_HOSTS.has(host) && get("CODEGRAPH_NEO4J_ALLOW_REMOTE") !== "1") {
+    throw new UsageError(`NEO4J_URI host "${host}" is not loopback; set CODEGRAPH_NEO4J_ALLOW_REMOTE=1 to allow it`);
+  }
+  return { uri, user: get("NEO4J_USER") ?? "neo4j", password, database: get("NEO4J_DATABASE") ?? "neo4j" };
+}
 
 export function expandHome(filepath: string, homedir: string): string {
   if (filepath.startsWith("~/") || filepath === "~") {
@@ -69,8 +130,16 @@ export function resolveConfig(
     }
     timeoutMs = Number(timeoutRaw);
   }
+  const indexer = env.CODEGRAPH_INDEXER ?? "builtin";
+  if (indexer !== "builtin" && indexer !== "binary") {
+    throw new UsageError(`CODEGRAPH_INDEXER must be "builtin" or "binary", got "${indexer}"`);
+  }
+  const directory = canonical(absolute(directoryArg, homedir));
   return {
-    directory: canonical(absolute(directoryArg, homedir)),
+    directory,
+    repoId: env.CODEGRAPH_REPO_ID || basename(directory) || "root",
+    indexer,
+    neo4j: resolveNeo4j(env, homeDir),
     homeDir,
     binaryPath: absolute(env.CODEGRAPH_BINARY ?? join(homeDir, "bin", "graph"), homedir),
     expectedSha256: (env.CODEGRAPH_BINARY_SHA256 ?? PINNED_BINARY_SHA256).toLowerCase(),
@@ -92,6 +161,10 @@ export function parseCli(
     const config = resolveConfig(argv[1], env, platform, homedir);
     const output = argv.length === 3 ? absolute(argv[2], homedir) : indexPathFor(config);
     return { mode: "index-only", config, output };
+  }
+  if (argv[0] === "--sync") {
+    if (argv.length !== 2) throw new UsageError(USAGE);
+    return { mode: "sync", config: resolveConfig(argv[1], env, platform, homedir) };
   }
   if (argv.length !== 1 || argv[0].startsWith("--")) throw new UsageError(USAGE);
   return { mode: "server", config: resolveConfig(argv[0], env, platform, homedir) };

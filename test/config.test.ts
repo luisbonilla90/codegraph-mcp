@@ -11,10 +11,12 @@ import {
   expandHome,
   indexPathFor,
   parseCli,
+  readEnvFile,
   repoHash,
   resolveConfig,
+  resolveNeo4j,
 } from "../src/config.ts";
-import { tempDir } from "./helpers.ts";
+import { tempDir, writeFiles } from "./helpers.ts";
 
 const HOME = "/home/tester";
 
@@ -35,6 +37,9 @@ describe("resolveConfig", () => {
     const c = resolveConfig("/repo/./a/../b", {}, "darwin", HOME);
     assert.deepEqual(c, {
       directory: "/repo/b",
+      repoId: "b",
+      indexer: "builtin",
+      neo4j: undefined,
       homeDir: "/home/tester/.codegraph",
       binaryPath: "/home/tester/.codegraph/bin/graph",
       expectedSha256: PINNED_BINARY_SHA256,
@@ -131,7 +136,7 @@ describe("parseCli", () => {
   test("usage text", () => {
     assert.equal(
       USAGE,
-      "Usage: mcp-server-codegraph <directory>\n       mcp-server-codegraph --index-only <directory> [<output.json>]",
+      "Usage: mcp-server-codegraph <directory>\n       mcp-server-codegraph --index-only <directory> [<output.json>]\n       mcp-server-codegraph --sync <directory>",
     );
   });
 });
@@ -146,5 +151,66 @@ describe("index path", () => {
   test("is stable and distinct per repo (pins compatibility with existing indexes)", () => {
     assert.equal(repoHash("/repo"), "816fc349d3faebf805d1bed70fce7e14");
     assert.notEqual(repoHash("/repo"), repoHash("/repo2"));
+  });
+});
+
+describe("Neo4j and indexer settings", () => {
+  const home = "/home/tester";
+  test("no password: Neo4j disabled", () => {
+    assert.equal(resolveNeo4j({}, "/nonexistent-cg-home"), undefined);
+  });
+
+  test("env values and defaults", () => {
+    assert.deepEqual(resolveNeo4j({ NEO4J_PASSWORD: "pw" }, "/nonexistent-cg-home"), {
+      uri: "bolt://127.0.0.1:7707",
+      user: "neo4j",
+      password: "pw",
+      database: "neo4j",
+    });
+  });
+
+  test("$CODEGRAPH_HOME/neo4j.env is read; env wins", (t) => {
+    const dir = tempDir(t);
+    writeFiles(dir, {
+      "neo4j.env": "# comment\n\nNEO4J_PASSWORD='from-file'\nNEO4J_USER=u\nNEO4J_URI=neo4j://localhost:1\nnot-a-pair\n",
+    });
+    assert.deepEqual(readEnvFile(join(dir, "neo4j.env")), {
+      NEO4J_PASSWORD: "from-file",
+      NEO4J_USER: "u",
+      NEO4J_URI: "neo4j://localhost:1",
+    });
+    const c = resolveNeo4j({ NEO4J_DATABASE: "db2" }, dir);
+    assert.deepEqual(c, { uri: "neo4j://localhost:1", user: "u", password: "from-file", database: "db2" });
+    assert.equal(resolveNeo4j({ NEO4J_PASSWORD: "env" }, dir)?.password, "env");
+  });
+
+  test("non-loopback hosts are refused unless allowed; bad URIs are usage errors", () => {
+    assert.throws(
+      () => resolveNeo4j({ NEO4J_PASSWORD: "p", NEO4J_URI: "bolt://db.example.com:7687" }, "/x"),
+      /not loopback/,
+    );
+    assert.equal(
+      resolveNeo4j(
+        { NEO4J_PASSWORD: "p", NEO4J_URI: "bolt://db.example.com:7687", CODEGRAPH_NEO4J_ALLOW_REMOTE: "1" },
+        "/x",
+      )?.uri,
+      "bolt://db.example.com:7687",
+    );
+    assert.throws(() => resolveNeo4j({ NEO4J_PASSWORD: "p", NEO4J_URI: "::nope" }, "/x"), UsageError);
+  });
+
+  test("indexer selection and repo id", () => {
+    assert.equal(resolveConfig("/r/app", { CODEGRAPH_INDEXER: "binary" }, "linux", home).indexer, "binary");
+    assert.throws(
+      () => resolveConfig("/r", { CODEGRAPH_INDEXER: "magic" }, "linux", home),
+      /CODEGRAPH_INDEXER must be/,
+    );
+    assert.equal(resolveConfig("/r/app", { CODEGRAPH_REPO_ID: "custom" }, "linux", home).repoId, "custom");
+    assert.equal(resolveConfig("/", {}, "linux", home).repoId, "root");
+  });
+
+  test("--sync parsing", () => {
+    assert.equal(parseCli(["--sync", "/r"], {}, "linux", home).mode, "sync");
+    assert.throws(() => parseCli(["--sync"], {}, "linux", home), UsageError);
   });
 });
