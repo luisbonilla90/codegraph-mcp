@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import lbug from "@ladybugdb/core";
 import { CORE_REL_TYPES, type Projection, type Row, chunks, groupBy, isScalar } from "./projection.ts";
 import { assertSafeReadQuery } from "./query-guard.ts";
@@ -20,7 +20,7 @@ import {
 // Within a process, all work on one repo is serialized (one connection per repo, and settings
 // such as the query timeout are per connection). Assumes POSIX rename semantics (Linux, macOS).
 //
-// Schema differences from Neo4j (single node table, so no per-kind labels):
+// Schema (single node table: filter on kind, no per-kind labels):
 //   (:CodeNode {id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, fanIn,
 //               fanOut, exported, isTest, sha, external, commits, churn, authors, lastChange, extra})
 //   (:CodeRepo {id, path, head, generator, loadedAt, stats})
@@ -468,5 +468,6 @@ export class LadybugStore implements GraphStore {
 }
 
 export function openLadybugStore(dir: string): GraphStore {
+  if (!isAbsolute(dir)) throw new Error(`LadybugDB directory must be absolute, got "${dir}"`);
   return new LadybugStore(dir);
 }

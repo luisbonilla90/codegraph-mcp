@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { dirname } from "node:path";
 import { describe, test } from "node:test";
 import ts from "typescript";
 import type { GraphNode } from "../src/graph.ts";
-import { type BuiltinGraph, buildIndex, cyclomatic, isTestPath, packageName, stableId } from "../src/ts-indexer.ts";
+import {
+  type BuiltinGraph,
+  type IndexFs,
+  buildIndex,
+  buildIndexFrom,
+  cyclomatic,
+  isTestPath,
+  packageName,
+  stableId,
+} from "../src/ts-indexer.ts";
+import { walkSources } from "../src/walk.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
@@ -395,5 +407,76 @@ describe("helpers", () => {
     // 1 + if + else-if + for-of + while + catch + callback-if + ?? + || = 9 (inner's two ifs excluded)
     assert.equal(cyclomatic(fn.body), 9);
     assert.equal(cyclomatic(undefined), 1);
+  });
+});
+
+describe("buildIndexFrom: in-memory IndexFs", () => {
+  const VROOT = "/virtual/repo";
+  const ROOT = VROOT;
+  function memFs(files: Record<string, string>, ROOT = VROOT) {
+    const abs = new Map(Object.entries(files).map(([rel, text]) => [join(ROOT, rel), text]));
+    const dirs = new Set<string>();
+    for (const p of abs.keys()) for (let d = dirname(p); !dirs.has(d) && d !== "/"; d = dirname(d)) dirs.add(d);
+    const reads: string[] = [];
+    const fs: IndexFs = {
+      fileExists: (p) => abs.has(p),
+      readFile: (p) => {
+        reads.push(p);
+        return abs.get(p);
+      },
+      directoryExists: (p) => dirs.has(p),
+      getDirectories: (p) => [...dirs].filter((d) => dirname(d) === p).map((d) => d.slice(p.length + 1)),
+      realpath: (p) => p,
+    };
+    const input = (rels = Object.keys(files).filter((r) => r.endsWith(".ts"))) => ({
+      files: rels.sort().map((rel) => ({ rel, abs: join(ROOT, rel), size: 1, mtimeMs: 0 })),
+      skipped: [],
+      fs,
+    });
+    return { fs, reads, input };
+  }
+
+  test("normal path: buildIndex equals buildIndexFrom(walkSources)", (t) => {
+    const { repo } = index(t);
+    const strip = (g: BuiltinGraph) => JSON.stringify({ ...g, stats: { ...g.stats, ms: 0 } });
+    assert.equal(strip(buildIndex(repo, "fixture")), strip(buildIndexFrom(repo, "fixture", walkSources(repo))));
+  });
+
+  test("a file on disk but absent from fs is invisible", (t) => {
+    const repo = join(tempDir(t), "repo");
+    const a = 'import { extra } from "./extra";\nexport function run() { extra(); }\n';
+    writeFiles(repo, { "extra.ts": "export function extra() {}\n", "a.ts": a });
+    const fs = memFs({ "a.ts": a }, repo);
+    const g = buildIndexFrom(repo, "mem", fs.input());
+    assert.deepEqual(
+      g.nodes.filter((n) => n.type === "File").map((n) => n.name),
+      ["a.ts"],
+    );
+    assert.equal(g.stats.unresolvedImports, 1);
+    assert.deepEqual(helpers(g).links("Call"), []);
+  });
+
+  test("tsconfig paths come from fs", () => {
+    const fs = memFs({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@lib/*": ["lib/*"] } } }),
+      "lib/x.ts": "export function x() {}\n",
+      "app.ts": 'import { x } from "@lib/x";\nexport function run() { x(); }\n',
+    });
+    const g = buildIndexFrom(ROOT, "mem", fs.input());
+    assert.deepEqual(helpers(g).links("Call"), ["app.ts:run -> lib/x.ts:x"]);
+  });
+
+  test("an unreadable tsconfig falls back to defaults", () => {
+    const fs = memFs({ "tsconfig.json": "{ not json", "a.ts": "export function a() {}\n" });
+    const g = buildIndexFrom(ROOT, "mem", fs.input(["a.ts"]));
+    assert.equal(g.stats.files, 1);
+  });
+
+  test("getSourceFile reads through host.readFile (and the file sha hashes that text)", () => {
+    const fs = memFs({ "a.ts": "export function a() {}\n" });
+    const g = buildIndexFrom(ROOT, "mem", fs.input());
+    assert.ok(fs.reads.includes(join(ROOT, "a.ts")));
+    const file = g.nodes.find((n) => n.type === "File");
+    assert.equal(file?.data?.sha, createHash("sha256").update("export function a() {}\n").digest("hex").slice(0, 16));
   });
 });

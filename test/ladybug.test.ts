@@ -236,9 +236,9 @@ describe("LadybugStore", () => {
   });
 
   test("a store that fails to open is not cached", async () => {
-    const bad = { kind: "neo4j" as const, neo4j: { uri: "nope://", user: "u", password: "p", database: "d" } };
-    await assert.rejects(openStore(bad), /Illegal host/);
-    await assert.rejects(openStore(bad), /Illegal host/);
+    const bad = { kind: "ladybug" as const, dir: "relative/dir" };
+    await assert.rejects(openStore(bad), /must be absolute/);
+    await assert.rejects(openStore(bad), /must be absolute/);
   });
 
   test("openStore reuses one store per target; closeStores closes them", async (t) => {

@@ -95,7 +95,7 @@ describe("MCP protocol surface", () => {
     const { tools } = await client.listTools();
     assert.deepEqual(
       tools.slice(3).map((tool) => tool.name),
-      ["find_entity", "impact", "dependencies", "estimate_change", "tests_for", "cypher_read"],
+      ["find_entity", "impact", "dependencies", "estimate_change", "tests_for", "cypher_read", "diff_vs_base"],
     );
     assert.deepEqual(tools.slice(0, 3), [
       {
@@ -131,6 +131,23 @@ describe("MCP protocol surface", () => {
         },
       },
     ]);
+  });
+
+  test("diff_vs_base is listed with a bounded schema and documents its limits", async (t) => {
+    const { client } = await setup(t);
+    const tool = (await client.listTools()).tools.find((x) => x.name === "diff_vs_base");
+    assert.deepEqual(Object.keys(tool?.inputSchema.properties ?? {}), ["base", "maxItems"]);
+    assert.deepEqual(tool?.inputSchema.required, undefined);
+    for (const phrase of [
+      "merge-base",
+      "CODEGRAPH_BASE_BRANCH",
+      "no fetch",
+      "second index",
+      "not detected",
+      "side effects",
+    ]) {
+      assert.ok(tool?.description?.includes(phrase), phrase);
+    }
   });
 
   test("unknown tool", async (t) => {

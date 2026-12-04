@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { basename, join, normalize, resolve } from "node:path";
+import { LOG_LEVELS, type LogLevel } from "./logger.ts";
 import type { StoreConfig } from "./stores.ts";
 
 // SHA-256 of https://github.com/CartographAI/graph/releases/download/v0.1.0/graph
@@ -19,8 +20,6 @@ export class UsageError extends Error {}
 
 export type IndexerKind = "builtin" | "binary";
 
-export type Neo4jConfig = { uri: string; user: string; password: string; database: string };
-
 export type Config = {
   /** Absolute, normalized path of the repository to index. */
   directory: string;
@@ -28,7 +27,7 @@ export type Config = {
   repoId: string;
   /** "builtin" (in-process TypeScript-compiler indexer, default) or "binary" (pinned external `graph`). */
   indexer: IndexerKind;
-  /** Graph store (Neo4j or LadybugDB); undefined when none is configured (JSON index only). */
+  /** Graph store (LadybugDB); undefined with CODEGRAPH_BACKEND=none (JSON index only). */
   store?: StoreConfig;
   /** CODEGRAPH_HOME: holds bin/, indexes/ and views/. */
   homeDir: string;
@@ -38,6 +37,12 @@ export type Config = {
   viewsDir: string;
   useSandbox: boolean;
   timeoutMs: number;
+  /** CODEGRAPH_LOG_DIR (default $CODEGRAPH_HOME/logs): absolute directory of the JSONL operational logs. */
+  logDir: string;
+  /** CODEGRAPH_LOG_LEVEL (default info). */
+  logLevel: LogLevel;
+  /** CODEGRAPH_BASE_BRANCH: base ref used by diff_vs_base when no explicit base is given. */
+  baseBranch?: string;
 };
 
 export type Cli =
@@ -45,78 +50,23 @@ export type Cli =
   | { mode: "index-only"; config: Config; output: string }
   | { mode: "sync"; config: Config };
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-
-/** Reads KEY=VALUE lines (comments and blanks ignored). Missing file: empty object. */
-export function readEnvFile(path: string): Record<string, string> {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf-8");
-  } catch {
-    return {};
-  }
-  const out: Record<string, string> = {};
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    out[line.slice(0, eq).trim()] = line
-      .slice(eq + 1)
-      .trim()
-      .replace(/^(["'])(.*)\1$/, "$2");
-  }
-  return out;
-}
+export const BACKENDS = ["ladybug", "none"] as const;
 
 /**
- * Neo4j settings: process env first, then $CODEGRAPH_HOME/neo4j.env (keeps the password out
- * of MCP client configs). Only loopback hosts are accepted unless CODEGRAPH_NEO4J_ALLOW_REMOTE=1,
- * so the graph (entity names, paths) never leaves the machine by accident.
- */
-export function resolveNeo4j(env: Record<string, string | undefined>, homeDir: string): Neo4jConfig | undefined {
-  const file = readEnvFile(join(homeDir, "neo4j.env"));
-  const get = (k: string) => env[k] ?? file[k];
-  const password = get("NEO4J_PASSWORD");
-  if (!password) return undefined;
-  const uri = get("NEO4J_URI") ?? "bolt://127.0.0.1:7707";
-  let host: string;
-  try {
-    host = new URL(uri).hostname;
-  } catch {
-    throw new UsageError(`NEO4J_URI is not a valid URI: "${uri}"`);
-  }
-  if (!LOOPBACK_HOSTS.has(host) && get("CODEGRAPH_NEO4J_ALLOW_REMOTE") !== "1") {
-    throw new UsageError(`NEO4J_URI host "${host}" is not loopback; set CODEGRAPH_NEO4J_ALLOW_REMOTE=1 to allow it`);
-  }
-  return { uri, user: get("NEO4J_USER") ?? "neo4j", password, database: get("NEO4J_DATABASE") ?? "neo4j" };
-}
-
-export const BACKENDS = ["neo4j", "ladybug", "none"] as const;
-
-/**
- * Graph store from CODEGRAPH_BACKEND: "neo4j" (needs NEO4J_PASSWORD), "ladybug" (embedded,
- * files under CODEGRAPH_LADYBUG_DIR or $CODEGRAPH_HOME/ladybug) or "none". Unset: Neo4j when a
- * password is configured, otherwise none (JSON index only).
+ * Graph store from CODEGRAPH_BACKEND: "ladybug" (default; embedded, files under
+ * CODEGRAPH_LADYBUG_DIR or $CODEGRAPH_HOME/ladybug) or "none" (JSON index only).
  */
 export function resolveStore(
   env: Record<string, string | undefined>,
   homeDir: string,
   userHome: string = homeDir,
 ): StoreConfig | undefined {
-  const backend = env.CODEGRAPH_BACKEND;
-  if (backend !== undefined && !(BACKENDS as readonly string[]).includes(backend)) {
+  const backend = env.CODEGRAPH_BACKEND ?? "ladybug";
+  if (!(BACKENDS as readonly string[]).includes(backend)) {
     throw new UsageError(`CODEGRAPH_BACKEND must be one of ${BACKENDS.join(", ")}, got "${backend}"`);
   }
   if (backend === "none") return undefined;
-  if (backend === "ladybug") {
-    return { kind: "ladybug", dir: absolute(env.CODEGRAPH_LADYBUG_DIR ?? join(homeDir, "ladybug"), userHome) };
-  }
-  const neo4j = resolveNeo4j(env, homeDir);
-  if (!neo4j && backend === "neo4j") {
-    throw new UsageError("CODEGRAPH_BACKEND=neo4j needs NEO4J_PASSWORD (env or $CODEGRAPH_HOME/neo4j.env)");
-  }
-  return neo4j ? { kind: "neo4j", neo4j } : undefined;
+  return { kind: "ladybug", dir: absolute(env.CODEGRAPH_LADYBUG_DIR ?? join(homeDir, "ladybug"), userHome) };
 }
 
 export function expandHome(filepath: string, homedir: string): string {
@@ -162,6 +112,10 @@ export function resolveConfig(
   if (indexer !== "builtin" && indexer !== "binary") {
     throw new UsageError(`CODEGRAPH_INDEXER must be "builtin" or "binary", got "${indexer}"`);
   }
+  const logLevel = env.CODEGRAPH_LOG_LEVEL ?? "info";
+  if (!(LOG_LEVELS as readonly string[]).includes(logLevel)) {
+    throw new UsageError(`CODEGRAPH_LOG_LEVEL must be one of ${LOG_LEVELS.join(", ")}, got "${logLevel}"`);
+  }
   const directory = canonical(absolute(directoryArg, homedir));
   return {
     directory,
@@ -175,6 +129,9 @@ export function resolveConfig(
     viewsDir: join(homeDir, "views"),
     useSandbox: platform === "darwin" && env.CODEGRAPH_SANDBOX !== "0",
     timeoutMs,
+    logDir: absolute(env.CODEGRAPH_LOG_DIR ?? join(homeDir, "logs"), homedir),
+    logLevel: logLevel as LogLevel,
+    ...(env.CODEGRAPH_BASE_BRANCH ? { baseBranch: env.CODEGRAPH_BASE_BRANCH } : {}),
   };
 }
 

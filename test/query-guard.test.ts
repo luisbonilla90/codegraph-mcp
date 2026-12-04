@@ -9,9 +9,9 @@ const allowed = [
   "MATCH (n) /* COPY */ RETURN n.`load` AS x",
   "UNWIND $ids AS i CALL (i) { MATCH (n {id: i}) RETURN n } RETURN n",
   "CALL { MATCH (n) RETURN n } RETURN count(*)",
-  "CALL db.labels()",
-  "CALL db.labels() YIELD label RETURN label",
-  "CALL db.labels",
+  "CALL table_info('CodeNode') RETURN *",
+  "CALL show_tables() WHERE name = 'CodeNode' RETURN name",
+  "CALL show_tables",
   "CALL show_tables() RETURN *",
   "MATCH (a)-[:IMPORTS|CALLS]->(b) WHERE NOT (a)-->(b) AND b.file STARTS WITH 'src' RETURN DISTINCT b ORDER BY b.file DESC",
   "MATCH (f:CodeNode) WHERE f.repo = $repo AND f.kind = 'File' RETURN f.file AS file, size(f.file) AS n, toLower(f.name)",
@@ -37,7 +37,7 @@ const rejected: [string, RegExp][] = [
   ["CALL apoc.load.json('http://x')", /CALL apoc\.load\.json/],
   ["CALL dbms.components()", /CALL dbms\.components/],
   ["CALL current_setting('home_directory') RETURN *", /CALL current_setting/],
-  ["MATCH (n) RETURN n; CALL db.labels()", /";"/],
+  ["MATCH (n) RETURN n; CALL show_tables()", /";"/],
   // Review bypasses: a comment marker inside a string must not hide the rest of the query.
   ["WITH '//' AS x LOAD FROM '/etc/hostname' (header=false) RETURN *", /LOAD/],
   ["WITH '/*' AS a, '*/' AS b LOAD FROM '/etc/hostname' RETURN *", /LOAD/],
@@ -51,7 +51,8 @@ const rejected: [string, RegExp][] = [
   // Settings assignment.
   ["CALL timeout=1", /CALL timeout/],
   ["CALL threads=1", /CALL threads/],
-  ["CALL db.labels = 1", /CALL db\.labels=/],
+  ["CALL show_tables = 1", /CALL show_tables=/],
+  ["CALL db.labels()", /CALL db\.labels/],
   // Table functions and other unknown functions.
   ["RETURN READ_CSV('/etc/passwd')", /function READ_CSV/],
   ["MATCH (n) RETURN file_info('/etc')", /function file_info/],

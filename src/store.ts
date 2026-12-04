@@ -1,7 +1,7 @@
 import type { Projection, Row } from "./projection.ts";
 
 // The graph store port. Domain code (queries.ts, sync.ts) depends only on these interfaces;
-// each backend (neo4j.ts, ladybug.ts) implements them in its own query dialect. Readers get
+// each backend (today ladybug.ts) implements them in its own query dialect. Readers get
 // GraphReader, the loader gets GraphWriter, ad-hoc queries go through RawQueryPort (interface
 // segregation). Backend selection lives in stores.ts (composition root).
 
@@ -68,7 +68,7 @@ export interface GraphReader {
 /** Ad-hoc read-only queries in the backend's own dialect. Implementations must enforce
  * assertSafeReadQuery (query-guard.ts) and a read-only session; `$repo` is bound to `repo`. */
 export interface RawQueryPort {
-  readonly dialect: "neo4j" | "ladybug";
+  readonly dialect: "ladybug";
   rawQuery(repo: string, query: string, params: Row, options: ReadOptions): Promise<Row[]>;
 }
 

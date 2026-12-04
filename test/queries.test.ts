@@ -8,7 +8,7 @@ import { storeKey } from "../src/stores.ts";
 
 /** Reader answering from a script: dependents of the target, importers, history, coupling. */
 class ScriptedReader implements GraphReader, RawQueryPort {
-  readonly dialect = "neo4j" as const;
+  readonly dialect = "ladybug" as const;
   raw: { query: string; params: Row }[] = [];
   opts: {
     target: EntityRow;
@@ -214,9 +214,5 @@ describe("cypherRead and store identity", () => {
   test("storeKey identifies the target and the projection version", () => {
     assert.equal(storeKey(undefined), null);
     assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p1");
-    assert.equal(
-      storeKey({ kind: "neo4j", neo4j: { uri: "bolt://h:1", user: "u", password: "p", database: "db" } }),
-      "bolt://h:1/db#p1",
-    );
   });
 });

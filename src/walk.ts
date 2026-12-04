@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { type Dirent, closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
+import { gitEnv } from "./git.ts";
 
 // Source discovery for the builtin indexer. Same safety rules as mirror.ts (dot
 // directories skipped, symlinks only when they resolve inside the repo and outside dot
@@ -41,6 +42,16 @@ export type Skipped = { rel: string; reason: "too-large" | "minified" | "declara
 
 export type WalkResult = { files: SourceFile[]; skipped: Skipped[]; source: "git" | "fs" };
 
+/** True when the buffer contains a line longer than MINIFIED_LINE_CHARS. */
+export function looksMinifiedBuffer(buf: Buffer): boolean {
+  let run = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 10) run = 0;
+    else if (++run > MINIFIED_LINE_CHARS) return true;
+  }
+  return false;
+}
+
 /** True when the first bytes contain a line longer than MINIFIED_LINE_CHARS. */
 export function looksMinified(path: string): boolean {
   let fd: number | undefined;
@@ -48,12 +59,7 @@ export function looksMinified(path: string): boolean {
     fd = openSync(path, "r");
     const buf = Buffer.alloc(SNIFF_BYTES);
     const n = readSync(fd, buf, 0, SNIFF_BYTES, 0);
-    let run = 0;
-    for (let i = 0; i < n; i++) {
-      if (buf[i] === 10) run = 0;
-      else if (++run > MINIFIED_LINE_CHARS) return true;
-    }
-    return false;
+    return looksMinifiedBuffer(buf.subarray(0, n));
   } catch {
     return false;
   } finally {
@@ -67,11 +73,27 @@ export function looksMinified(path: string): boolean {
  */
 export function gitListFiles(root: string): string[] | undefined {
   try {
-    const out = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
-      maxBuffer: 256 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    const out = execFileSync(
+      "git",
+      [
+        "-C",
+        root,
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.allow=never",
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+      ],
+      {
+        env: gitEnv(),
+        maxBuffer: 256 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
     return [...new Set(out.toString("utf-8").split("\0").filter(Boolean))];
   } catch {
     return undefined;
@@ -93,6 +115,23 @@ function isInsideRoot(rootReal: string, real: string, isDirectory: boolean): boo
 
 export function isSourceFile(name: string): boolean {
   return SOURCE_EXTENSIONS.has(extname(name).toLowerCase());
+}
+
+export type PathClass = "ok" | "not-source" | "excluded-dir" | "declaration" | "minified";
+
+/** Name-only verdict for a repo-relative "/" path; size and content are checked separately. */
+export function classifyPath(rel: string): PathClass {
+  if (!isSourceFile(rel)) return "not-source";
+  if (
+    rel
+      .split("/")
+      .slice(0, -1)
+      .some((p) => p.startsWith(".") || EXCLUDED_DIRECTORIES.has(p))
+  )
+    return "excluded-dir";
+  if (/\.d\.[cm]?ts$/i.test(rel)) return "declaration";
+  if (/\.min\.[cm]?js$/i.test(rel)) return "minified";
+  return "ok";
 }
 
 /**
@@ -120,12 +159,9 @@ export function walkSources(root: string, useGit = true): WalkResult {
   };
 
   const addFile = (rel: string, real: string) => {
-    if (/\.d\.[cm]?ts$/i.test(rel)) {
-      skipped.push({ rel, reason: "declaration" });
-      return;
-    }
-    if (/\.min\.[cm]?js$/i.test(rel)) {
-      skipped.push({ rel, reason: "minified" });
+    const cls = classifyPath(rel);
+    if (cls === "declaration" || cls === "minified") {
+      skipped.push({ rel, reason: cls });
       return;
     }
     let st: ReturnType<typeof statSync>;
@@ -191,9 +227,8 @@ export function walkSources(root: string, useGit = true): WalkResult {
   if (listed) {
     // git already applied .gitignore; keep the same safety rules on top of it.
     for (const relPath of listed) {
-      const parts = relPath.split("/");
-      if (parts.slice(0, -1).some((p) => p.startsWith(".") || EXCLUDED_DIRECTORIES.has(p))) continue;
-      if (!isSourceFile(relPath)) continue;
+      const cls = classifyPath(relPath);
+      if (cls === "not-source" || cls === "excluded-dir") continue;
       const from = join(rootReal, relPath);
       let real: string;
       try {

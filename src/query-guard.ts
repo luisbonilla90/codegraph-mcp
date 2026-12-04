@@ -12,16 +12,7 @@
 export class UnsafeQueryError extends Error {}
 
 /** Procedures cypher_read may CALL (schema discovery only), lowercase. */
-const ALLOWED_PROCEDURES = new Set([
-  "db.labels",
-  "db.relationshiptypes",
-  "db.propertykeys",
-  "db.schema.visualization",
-  "db.schema.nodetypeproperties",
-  "db.schema.reltypeproperties",
-  "show_tables",
-  "table_info",
-]);
+const ALLOWED_PROCEDURES = new Set(["show_tables", "table_info"]);
 
 /** Functions cypher_read may call, lowercase (aggregation, scalar, list, string, graph). */
 const ALLOWED_FUNCTIONS = new Set([

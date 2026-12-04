@@ -13,7 +13,7 @@ export default defineConfig({
   // is a native addon (.node): it stays in node_modules and is loaded only for that backend.
   noExternal: [/^(?!@ladybugdb\/)/],
   external: [/^@ladybugdb\//],
-  // Bundled CommonJS dependencies (typescript, neo4j-driver) call require() for Node builtins.
+  // Bundled CommonJS dependencies (typescript) call require() for Node builtins.
   // TypeScript's ts.sys also reads __filename/__dirname.
   banner: {
     js: [

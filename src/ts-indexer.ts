@@ -55,13 +55,33 @@ function isRelativeSpecifier(spec: string): boolean {
   return spec.startsWith("./") || spec.startsWith("../") || spec === "." || spec === ".." || spec.startsWith("/");
 }
 
-function compilerOptions(root: string): ts.CompilerOptions {
+/** File-system view the indexer reads through; defaults to the real one (ts.sys). */
+export type IndexFs = {
+  fileExists(p: string): boolean;
+  readFile(p: string): string | undefined;
+  directoryExists(p: string): boolean;
+  getDirectories(p: string): string[];
+  realpath(p: string): string;
+};
+
+export type IndexInput = { files: SourceFile[]; skipped: Skipped[]; fs?: IndexFs };
+
+function compilerOptions(root: string, fs?: IndexFs): ts.CompilerOptions {
   let fromConfig: ts.CompilerOptions = {};
   const configPath = join(root, "tsconfig.json");
-  if (existsSync(configPath)) {
-    const read = ts.readConfigFile(configPath, ts.sys.readFile);
+  const exists = fs ? fs.fileExists(configPath) : existsSync(configPath);
+  if (exists) {
+    const read = ts.readConfigFile(configPath, fs ? fs.readFile : ts.sys.readFile);
     if (!read.error) {
-      fromConfig = ts.parseJsonConfigFileContent(read.config, ts.sys, root, undefined, configPath).options;
+      const parseHost: ts.ParseConfigHost = fs
+        ? {
+            useCaseSensitiveFileNames: true,
+            readDirectory: () => [],
+            fileExists: fs.fileExists,
+            readFile: fs.readFile,
+          }
+        : ts.sys;
+      fromConfig = ts.parseJsonConfigFileContent(read.config, parseHost, root, undefined, configPath).options;
     }
   }
   const options: ts.CompilerOptions = {
@@ -349,12 +369,23 @@ function isDeclarationName(id: ts.Node): boolean {
 }
 
 export function buildIndex(root: string, repoId: string): BuiltinGraph {
+  return buildIndexFrom(root, repoId, walkSources(root));
+}
+
+export function buildIndexFrom(root: string, repoId: string, input: IndexInput): BuiltinGraph {
   const t0 = Date.now();
-  const { files, skipped } = walkSources(root);
+  const { files, skipped, fs } = input;
   const byAbs = new Map<string, SourceFile>(files.map((f) => [f.abs, f]));
 
-  const options = compilerOptions(root);
+  const options = compilerOptions(root, fs);
   const host = ts.createCompilerHost(options, true);
+  if (fs) {
+    host.fileExists = fs.fileExists;
+    host.readFile = fs.readFile;
+    host.directoryExists = fs.directoryExists;
+    host.getDirectories = fs.getDirectories;
+    host.realpath = fs.realpath;
+  }
   const realpath = (p: string): string => {
     try {
       return host.realpath ? host.realpath(p) : p;

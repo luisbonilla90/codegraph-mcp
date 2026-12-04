@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { indexPathFor, resolveConfig } from "../src/config.ts";
-import { ROOT, envFor, fileMode, installFakeBinary, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
+import { ROOT, envFor, fileMode, gitRepo, installFakeBinary, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 
 const run = promisify(execFile);
 // A process that hangs (e.g. starts serving when it should have refused) fails fast instead of blocking the suite.
@@ -70,6 +70,7 @@ describe("stdio server (dist/index.js)", () => {
         "estimate_change",
         "tests_for",
         "cypher_read",
+        "diff_vs_base",
       ],
     );
 
@@ -132,6 +133,35 @@ describe("stdio server (dist/index.js)", () => {
       ),
     );
     for (const r of results) assert.deepEqual(r, results[0]);
+  });
+
+  test("diff_vs_base over stdio on a git repo", async (t) => {
+    const repo = gitRepo(t, { "src/a.ts": "export function a() { return 1; }\n" });
+    repo.git("checkout", "-q", "-b", "feature");
+    writeFileSync(join(repo.root, "src/b.ts"), "export function b() { return 2; }\n");
+    repo.commit("feature");
+    const env = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: tempDir(t),
+      CODEGRAPH_HOME: tempDir(t),
+      CODEGRAPH_INDEXER: "builtin",
+      CODEGRAPH_BACKEND: "ladybug",
+    };
+    const transport = new StdioClientTransport({ command: process.execPath, args: [DIST, repo.root], env });
+    const client = new Client({ name: "e2e", version: "0" });
+    await client.connect(transport);
+    t.after(() => client.close());
+    const r = (await client.callTool({ name: "diff_vs_base", arguments: {} })) as CallResult;
+    assert.notEqual(r.isError, true);
+    const out = JSON.parse(r.content[0].text);
+    assert.deepEqual(out.files.added.items, ["src/b.ts"]);
+    assert.equal(out.base.ref, "main");
+    assert.equal(out.head.dirty, false);
+    const bad = (await client.callTool({ name: "diff_vs_base", arguments: { base: "nope" } })) as CallResult;
+    assert.deepEqual(bad, {
+      content: [{ type: "text", text: "base ref 'nope' does not exist or is not a commit" }],
+      isError: true,
+    });
   });
 
   test("usage error exits 1 with usage on stderr and nothing on stdout", async (t) => {

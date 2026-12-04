@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -59,6 +61,7 @@ export function envFor(homeDir: string, fake: FakeBinary, extra: Record<string, 
     CODEGRAPH_BINARY: fake.binaryPath,
     CODEGRAPH_BINARY_SHA256: fake.sha256,
     CODEGRAPH_INDEXER: "binary",
+    CODEGRAPH_BACKEND: "none", // JSON-tool tests; graph-store tests pass CODEGRAPH_BACKEND=ladybug
     ...extra,
   };
 }
@@ -135,4 +138,52 @@ export function readJson(path: string): unknown {
 
 export function fileMode(path: string): number {
   return lstatSync(path).mode & 0o777;
+}
+
+export type GitRepo = { root: string; git: (...args: string[]) => string; commit: (msg: string) => string };
+
+/** A throwaway git repo on branch main with `files` committed (when any). Config is isolated from the host. */
+export function gitRepo(t: Pick<TestContext, "after">, files: Record<string, string> = {}): GitRepo {
+  const root = tempDir(t, "codegraph-git-");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], {
+      encoding: "utf-8",
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  const commit = (msg: string) => {
+    git("add", "-A");
+    git("commit", "-q", "--allow-empty", "-m", msg);
+    return git("rev-parse", "HEAD").trim();
+  };
+  git("init", "-q", "-b", "main");
+  writeFiles(root, files);
+  if (Object.keys(files).length > 0) commit("initial");
+  return { root, git, commit };
+}
+
+/**
+ * Puts a `git` wrapper first in PATH (restored when the test ends) that records every invocation
+ * and then runs the real git. `calls()` returns the argv of each call, without the program name.
+ */
+export function gitShim(t: Pick<TestContext, "after">): { pathDir: string; calls: () => string[][] } {
+  const pathDir = tempDir(t, "codegraph-shim-");
+  const log = join(pathDir, "calls.log");
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf-8" }).trim();
+  const script = `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a" >> '${log}'; done\nprintf '\\001' >> '${log}'\nexec '${real}' "$@"\n`;
+  writeFileSync(join(pathDir, "git"), script);
+  chmodSync(join(pathDir, "git"), 0o755);
+  const saved = process.env.PATH;
+  process.env.PATH = `${pathDir}:${saved ?? ""}`;
+  t.after(() => {
+    process.env.PATH = saved;
+  });
+  const calls = () =>
+    existsSync(log)
+      ? readFileSync(log, "utf-8")
+          .split("\u0001")
+          .filter(Boolean)
+          .map((r) => r.split("\0").slice(0, -1))
+      : [];
+  return { pathDir, calls };
 }

@@ -3,19 +3,19 @@
 > Fork of [CartographAI/mcp-server-codegraph](https://github.com/CartographAI/mcp-server-codegraph) focused on keeping your code private.
 
 A [Model Context Protocol](https://github.com/modelcontextprotocol) server that indexes a codebase into a graph and
-projects it into a graph database — **Neo4j** (server, Docker) or **LadybugDB** (embedded, the maintained fork of
-Kùzu; no server) — so an agent (Claude Code) can query blast radius, dependencies, tests and change-size
+projects it into an embedded graph database — **LadybugDB** (the maintained fork of Kùzu; no server, no
+network) — so an agent (Claude Code) can query blast radius, dependencies, tests and change-size
 signals before and during a feature or bugfix. See [`docs/claude-code.md`](docs/claude-code.md) for the workflow.
 
-
 ## Features
+
 - Builtin indexer (default, any OS): TypeScript compiler API over JS/TS (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`).
   Calls, references, inheritance, implementations, overrides and imports are resolved through the type checker
   (aliases, barrels, namespaces, `this`/`super`, CommonJS, JSX, tsconfig `paths`), so homonyms resolve correctly.
 - Per entity: stable id, range, LOC, cyclomatic complexity, exported flag, fan-in/out. Per file: git churn,
   commits, authors (count only), last change, co-change coupling. No source code is stored anywhere.
-- Graph store behind one port (`src/store.ts`): Neo4j or LadybugDB, chosen with `CODEGRAPH_BACKEND`. The same
-  projection and the same domain queries run on both (one contract test suite). Reloaded per repo when the
+- Graph store behind one port (`src/store.ts`), implemented by LadybugDB (`src/ladybug.ts`); domain queries
+  never see the dialect and a contract test suite pins the port for any future adapter. Reloaded per repo when the
   working tree changes (stat + HEAD check before each query, lock file across processes). The JSON index stays
   the source of truth.
 - Optional external `graph` binary (macOS arm64, `CODEGRAPH_INDEXER=binary`) for Python/Rust, as upstream.
@@ -23,58 +23,52 @@ signals before and during a feature or bugfix. See [`docs/claude-code.md`](docs/
 ## Tools
 
 - **index**
-    - Indexes the codebase to create a graph of entities and relationships.
+  - Indexes the codebase to create a graph of entities and relationships.
 - **list_file_entities**
-    - Provides a list of all entities within a specified file.
-        - `path` (string): relative path of the file
+  - Provides a list of all entities within a specified file.
+    - `path` (string): relative path of the file
 - **list_entity_relationships**
-    - List the relationships of a specific entity
-    - Inputs
-        - `path` (string): relative path of the file
-        - `name` (string): name of entity
+  - List the relationships of a specific entity
+  - Inputs
+    - `path` (string): relative path of the file
+    - `name` (string): name of entity
 
 Graph tools (need a graph store; each first brings the graph up to date):
 
-| Tool | Inputs | Returns |
-|---|---|---|
-| `find_entity` | `name` | matching entities with file, lines, kind, loc, cc, fan-in/out, exported |
-| `impact` | `path`, `name?`, `depth?` (3) | dependents (calls, references, subclasses, override dispatch) grouped by file, modules, importers, tests |
-| `dependencies` | `path`, `name?`, `depth?` (2) | callees/used types transitively, imported files, external packages |
-| `estimate_change` | `targets[]`, `depth?` (3) | raw signals + uncalibrated S/M/L/XL size with reasons + tests to run |
-| `tests_for` | `path`, `name?` | test files reaching the target |
-| `cypher_read` | `query`, `params?` | read-only Cypher (READ transaction, 10 s, 200 rows); `$repo` is bound |
+| Tool              | Inputs                                                                                                                                                                   | Returns                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `find_entity`     | `name`                                                                                                                                                                   | matching entities with file, lines, kind, loc, cc, fan-in/out, exported                                                                              |
+| `impact`          | `path`, `name?`, `depth?` (3)                                                                                                                                            | dependents (calls, references, subclasses, override dispatch) grouped by file, modules, importers, tests                                             |
+| `dependencies`    | `path`, `name?`, `depth?` (2)                                                                                                                                            | callees/used types transitively, imported files, external packages                                                                                   |
+| `estimate_change` | `targets[]`, `depth?` (3)                                                                                                                                                | raw signals + uncalibrated S/M/L/XL size with reasons + tests to run                                                                                 |
+| `tests_for`       | `path`, `name?`                                                                                                                                                          | test files reaching the target                                                                                                                       |
+| `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files/entities, new side-effect and introduced edges, broken dependents, tests to run |
+| `cypher_read`     | `query`, `params?`                                                                                                                                                       | read-only Cypher on LadybugDB (guarded, read-only connection, 10 s, 200 rows); `$repo` is bound                                                      |
 
 ## Hardened fork: what changed
 
-| Upstream | This fork |
-|---|---|
-| Downloads `graph` binary from GitHub on **every start**, unverified | **No network at runtime.** Binary installed once via `scripts/install-binary.sh`, SHA-256 verified there **and before every run** |
-| `exec()` with string interpolation (shell injection via paths) | `execFile()` with argv array, no shell |
-| Writes `index.json` **inside your repo** | Index stored in `~/.codegraph/indexes/<hash>.json` (dir 0700, file 0600) |
-| Binary inherits your full shell env (tokens, keys) | Minimal env: `PATH`, `HOME`, `LANG` only |
-| No isolation | macOS: binary runs under `sandbox-exec` with **network denied** and writes limited to the index dir |
-| `npx -y` pulls latest from npm | Dependencies pinned exactly and bundled into a single `dist/index.js`; run with plain `node` |
-| Needs the binary (macOS only) | Builtin in-process indexer (no subprocess, never executes repo code); binary optional |
-| — | Neo4j only on loopback unless `CODEGRAPH_NEO4J_ALLOW_REMOTE=1`; password kept in `$CODEGRAPH_HOME/neo4j.env` (0600), not in MCP configs |
-| — | LadybugDB: one private (0600) file per repo, built aside and renamed into place; readers open it read-only |
-| — | `cypher_read` is tokenized and checked against allow-lists (functions, schema-listing procedures; no `LOAD`/`COPY`/`INSTALL`/`UPDATE`/`ATTACH`/writes, no `\`, `;` or quote tricks) before a read-only session; the Neo4j container also refuses `LOAD CSV` from files and from any IP |
+| Upstream                                                            | This fork                                                                                                                                                                                                         |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Downloads `graph` binary from GitHub on **every start**, unverified | **No network at runtime.** Binary installed once via `scripts/install-binary.sh`, SHA-256 verified there **and before every run**                                                                                 |
+| `exec()` with string interpolation (shell injection via paths)      | `execFile()` with argv array, no shell                                                                                                                                                                            |
+| Writes `index.json` **inside your repo**                            | Index stored in `~/.codegraph/indexes/<hash>.json` (dir 0700, file 0600)                                                                                                                                          |
+| Binary inherits your full shell env (tokens, keys)                  | Minimal env: `PATH`, `HOME`, `LANG` only                                                                                                                                                                          |
+| No isolation                                                        | macOS: binary runs under `sandbox-exec` with **network denied** and writes limited to the index dir                                                                                                               |
+| `npx -y` pulls latest from npm                                      | Dependencies pinned exactly and bundled into a single `dist/index.js`; run with plain `node`                                                                                                                      |
+| Needs the binary (macOS only)                                       | Builtin in-process indexer (no subprocess, never executes repo code); binary optional                                                                                                                             |
+| —                                                                   | LadybugDB: one private (0600) file per repo, built aside and renamed into place; readers open it read-only                                                                                                        |
+| —                                                                   | `cypher_read` is tokenized and checked against allow-lists (functions, schema-listing procedures; no `LOAD`/`COPY`/`INSTALL`/`UPDATE`/`ATTACH`/writes, no `\`, `;` or quote tricks) before a read-only connection |
 
 LadybugDB notes: `@ladybugdb/core` ships prebuilt binaries for linux/darwin x64/arm64 and win32 x64; its install
 script only copies the matching prebuilt (on other platforms it would build from source — install with
-`--ignore-scripts` there and stay on Neo4j). Linux/macOS only for this backend (atomic rename over an open file).
-Switching backend leaves the previous backend's data in place (old `.lbug` files or Neo4j nodes); delete it by hand.
+`--ignore-scripts` there and run with `CODEGRAPH_BACKEND=none`). Linux/macOS only (atomic rename over an open
+file). Old `.lbug` files of repos you no longer use stay in `$CODEGRAPH_HOME/ladybug`; delete them by hand.
 
 ## Install (Linux / any OS, builtin indexer)
 
 ```sh
 npm ci && npm run build
-# Either the embedded store (no server):
-CODEGRAPH_BACKEND=ladybug scripts/claude-register /path/to/repo
-# or Neo4j:
-cp docker/.env.example docker/.env   # set NEO4J_PASSWORD
-docker compose -f docker/compose.yml --env-file docker/.env up -d   # Neo4j 5.26 on 127.0.0.1:7494/7707
-umask 077; printf 'NEO4J_URI=bolt://127.0.0.1:7707\n%s\n' "$(grep ^NEO4J_PASSWORD= docker/.env)" > ~/.codegraph/neo4j.env
-scripts/claude-register /path/to/repo   # Claude Code project-scope MCP + first index
+scripts/claude-register /path/to/repo   # Claude Code project-scope MCP + first index (embedded store)
 node dist/index.js --sync /path/to/repo # re-index + reload the store by hand
 ```
 
@@ -92,7 +86,10 @@ CODEGRAPH_INDEXER=binary node dist/index.js /path/to/repo
   "mcpServers": {
     "codegraph": {
       "command": "node",
-      "args": ["/absolute/path/to/codegraph-hardened/dist/index.js", "/path/to/your/repo"]
+      "args": [
+        "/absolute/path/to/codegraph-hardened/dist/index.js",
+        "/path/to/your/repo"
+      ]
     }
   }
 }
@@ -100,23 +97,50 @@ CODEGRAPH_INDEXER=binary node dist/index.js /path/to/repo
 
 ### Configuration (env vars)
 
-| Var | Default | Purpose |
-|---|---|---|
-| `CODEGRAPH_HOME` | `~/.codegraph` | Where binary and indexes live |
-| `CODEGRAPH_BINARY` | `$CODEGRAPH_HOME/bin/graph` | Binary path |
-| `CODEGRAPH_BINARY_SHA256` | pinned hash of upstream v0.1.0 | Only change if you built/verified your own binary |
-| `CODEGRAPH_SANDBOX` | `1` on macOS | Set `0` to disable `sandbox-exec` |
-| `CODEGRAPH_INDEX_TIMEOUT_MS` | `600000` | Kill the indexer after this many ms |
-| `CODEGRAPH_INDEXER` | `builtin` | `builtin` (TS compiler, JS/TS) or `binary` (external `graph`) |
-| `CODEGRAPH_REPO_ID` | directory basename | Logical repo id; part of every node id and the store's `repo` key |
-| `CODEGRAPH_BACKEND` | `neo4j` if a password is configured, else none | `neo4j`, `ladybug` or `none` |
-| `CODEGRAPH_LADYBUG_DIR` | `$CODEGRAPH_HOME/ladybug` | LadybugDB files (one per repo) |
-| `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` | `bolt://127.0.0.1:7707` / `neo4j` / — / `neo4j` | Env or `$CODEGRAPH_HOME/neo4j.env`; no password = graph tools disabled |
-| `CODEGRAPH_NEO4J_ALLOW_REMOTE` | unset | `1` allows a non-loopback Neo4j host |
+| Var                          | Default                                                                                                                 | Purpose                                                           |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `CODEGRAPH_HOME`             | `~/.codegraph`                                                                                                          | Where binary and indexes live                                     |
+| `CODEGRAPH_BINARY`           | `$CODEGRAPH_HOME/bin/graph`                                                                                             | Binary path                                                       |
+| `CODEGRAPH_BINARY_SHA256`    | pinned hash of upstream v0.1.0                                                                                          | Only change if you built/verified your own binary                 |
+| `CODEGRAPH_SANDBOX`          | `1` on macOS                                                                                                            | Set `0` to disable `sandbox-exec`                                 |
+| `CODEGRAPH_INDEX_TIMEOUT_MS` | `600000`                                                                                                                | Kill the indexer after this many ms                               |
+| `CODEGRAPH_INDEXER`          | `builtin`                                                                                                               | `builtin` (TS compiler, JS/TS) or `binary` (external `graph`)     |
+| `CODEGRAPH_REPO_ID`          | directory basename                                                                                                      | Logical repo id; part of every node id and the store's `repo` key |
+| `CODEGRAPH_BACKEND`          | `ladybug`                                                                                                               | `ladybug` or `none` (JSON index only, graph tools disabled)       |
+| `CODEGRAPH_LADYBUG_DIR`      | `$CODEGRAPH_HOME/ladybug`                                                                                               | LadybugDB files (one per repo)                                    |
+| `CODEGRAPH_LOG_DIR`          | `$CODEGRAPH_HOME/logs`                                                                                                  | Where JSON Lines logs are written                                 |
+| `CODEGRAPH_LOG_LEVEL`        | `info`                                                                                                                  | `debug`, `info`, `warn`, `error` or `off`                         |
+| `CODEGRAPH_BASE_BRANCH`      | `origin/HEAD`, else the first existing of `main`, `origin/main`, `master`, `origin/master`, `develop`, `origin/develop` | Default base ref for `diff_vs_base`                               |
 
 `--sync <directory>` re-indexes and reloads the graph store, then exits.
 `--index-only <directory> [<output.json>]` indexes without starting the server; without an output it
 writes to the index path the server reads (`scripts/index-repo` uses this).
+
+### Logs
+
+JSON Lines, one file per UTC day: `$CODEGRAPH_LOG_DIR/codegraph-YYYY-MM-DD.jsonl` (`.N.jsonl` after a 50 MB roll).
+Files are 0600 (a log file that is not ours, is hardlinked or has group/other permissions is refused: one warning, logging off);
+the directory is created 0700 only when missing (an existing one is left as is). Retention runs once at process start
+and deletes files dated more than 14 days before today (so the last 15 calendar days, today included, are kept). Events: `server.start`, `server.stop`,
+`tool.call`, `tool.result` (tool, ok, ms; rows/truncated for `cypher_read`), `sync`, `index.build`, `lock.wait`,
+`store.open`, `store.reload`, `guard.reject`, `error`. Logs never contain source code, file contents, env values
+or query text: `cypher_read` records only the query hash and length (and the error class on failure).
+
+### Base comparison (`diff_vs_base`)
+
+Compares the working tree with the merge-base of `HEAD` and the base ref (`base` argument, `CODEGRAPH_BASE_BRANCH`,
+or the first default branch found). The base index is built in-process from git objects (`ls-tree` + `cat-file`):
+no checkout, no worktree, no filters, no hooks, no fetch (a missing ref is an error; fetch it yourself). It is
+cached per merge-base sha under `$CODEGRAPH_HOME/indexes` (the 3 most recently used are kept), so the first call per
+base sha builds a second full TypeScript program; later calls are a cache hit. Builtin indexer only.
+
+Limitations: `head.dirty` is computed by hashing sources against the `HEAD` tree, so autocrlf/eol/LFS can show files as
+modified on a clean tree; entities are paired by name and order, so homonyms in one file can produce noise (modified
+entities are pending spike 003); `testsToRun` lists whole changed test-reaching files (cap 50) and over-reports;
+a subdirectory root whose tsconfig `extends` a file outside it reads that file from the work tree, not the base commit;
+an entity moved to another file appears as removed (and its dependents in `brokenDependents`: over-reported);
+a partial or shallow clone without the base objects makes `diff_vs_base` fail (it never fetches);
+in a monorepo, a `node_modules` symlink to a workspace package is read from disk, not from the base commit.
 
 ### Indexing rules
 
@@ -138,31 +162,38 @@ packages are recorded as `external` names, never loaded.
 
 ```sh
 npm test                 # builds dist/, then runs every test (node:test, no extra dependencies);
-                         # LadybugDB contract always runs; the Neo4j one when ~/.codegraph/neo4j.env (or NEO4J_PASSWORD) is set
 npm run test:coverage    # same, enforcing ≥98% lines, ≥97% branches, 100% functions on src/
 ```
 
 Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself still runs on Node ≥ 18.
 
-| File | Layer | What it pins |
-|---|---|---|
-| `test/config.test.ts` | unit | CLI parsing, env vars, defaults, index file naming (compatible with existing indexes) |
-| `test/binary.test.ts` | unit | binary verification: missing, not a file, writable, hash mismatch |
-| `test/sandbox.test.ts` | unit | sandbox profile text and escaping |
-| `test/mirror.test.ts` | integration (fs) | which files the binary may see: dot dirs, symlinks, cycles, FIFOs, private views |
-| `test/graph.test.ts` | unit | query results, sort order, not-found errors, order-independence (50 permutations) |
-| `test/indexer.test.ts` | integration (fake binary) | index writing, atomicity, cleanup, failures, timeout, concurrency, env and sandbox isolation (real `sandbox-exec`: network and outside writes get `EPERM`) |
-| `test/server.test.ts` | MCP, in-process | tool list and schemas, exact tool output text, errors, re-indexing, determinism, concurrent calls, reads during re-index |
-| `test/cli.test.ts` | entry point, in-process | exit codes and messages for every startup path |
-| `test/e2e.test.ts` | black box | `dist/index.js` as a child process over stdio, `--index-only`, `scripts/index-repo` |
-| `test/real-binary.test.ts` | golden | results from the real pinned binary; skipped if it is not installed |
-| `test/ts-indexer.test.ts` | integration (fs) | builtin indexer: entity kinds, resolution of homonyms/aliases/barrels/this/super/JSX/CommonJS, overrides, determinism, stable ids, no source |
-| `test/walk.test.ts` | integration (fs, git) | discovery: .gitignore via git, minified/large/.d.ts skips, symlinks, FIFOs |
-| `test/projection.test.ts` | unit | backend-agnostic projection: labels, relationship types, modules, properties, history |
-| `test/queries.test.ts` | unit | domain queries on an in-memory reader: every estimate_change branch, caps; cypher_read guard |
-| `test/store-contract.ts` | contract | one end-to-end suite (sync, all graph tools, read-only, guard) run against every backend |
-| `test/neo4j.test.ts` | unit + integration | driver values, load statements (fake db), git history, lock; contract against a real Neo4j when configured |
-| `test/ladybug.test.ts` | integration (embedded) | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback |
+| File                       | Layer                     | What it pins                                                                                                                                               |
+| -------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test/config.test.ts`      | unit                      | CLI parsing, env vars, defaults, index file naming (compatible with existing indexes)                                                                      |
+| `test/binary.test.ts`      | unit                      | binary verification: missing, not a file, writable, hash mismatch                                                                                          |
+| `test/sandbox.test.ts`     | unit                      | sandbox profile text and escaping                                                                                                                          |
+| `test/mirror.test.ts`      | integration (fs)          | which files the binary may see: dot dirs, symlinks, cycles, FIFOs, private views                                                                           |
+| `test/graph.test.ts`       | unit                      | query results, sort order, not-found errors, order-independence (50 permutations)                                                                          |
+| `test/indexer.test.ts`     | integration (fake binary) | index writing, atomicity, cleanup, failures, timeout, concurrency, env and sandbox isolation (real `sandbox-exec`: network and outside writes get `EPERM`) |
+| `test/server.test.ts`      | MCP, in-process           | tool list and schemas, exact tool output text, errors, re-indexing, determinism, concurrent calls, reads during re-index                                   |
+| `test/cli.test.ts`         | entry point, in-process   | exit codes and messages for every startup path                                                                                                             |
+| `test/e2e.test.ts`         | black box                 | `dist/index.js` as a child process over stdio, `--index-only`, `scripts/index-repo`                                                                        |
+| `test/real-binary.test.ts` | golden                    | results from the real pinned binary; skipped if it is not installed                                                                                        |
+| `test/ts-indexer.test.ts`  | integration (fs)          | builtin indexer: entity kinds, resolution of homonyms/aliases/barrels/this/super/JSX/CommonJS, overrides, determinism, stable ids, no source               |
+| `test/walk.test.ts`        | integration (fs, git)     | discovery: .gitignore via git, minified/large/.d.ts skips, symlinks, FIFOs                                                                                 |
+| `test/projection.test.ts`  | unit                      | backend-agnostic projection: labels, relationship types, modules, properties, history                                                                      |
+| `test/queries.test.ts`     | unit                      | domain queries on an in-memory reader: every estimate_change branch, caps                                                                                  |
+| `test/query-guard.test.ts` | unit                      | cypher_read guard: allowed queries and pinned bypass attempts                                                                                              |
+| `test/store-contract.ts`   | contract                  | one end-to-end suite (sync, all graph tools, read-only, guard) run against every backend                                                                   |
+| `test/git.test.ts`         | unit + integration (git)  | history parsing (churn, authors, co-change), tree listing, blob reads, minimal git env, real repositories, broken logs                                     |
+| `test/sync.test.ts`        | integration (fs)          | sync lock: serialization, stale locks, timeouts, freshness, logged sync events                                                                             |
+| `test/logger.test.ts`      | unit + integration (fs)   | log levels, JSON Lines format, permissions, size roll, retention, reserved fields                                                                          |
+| `test/logging.test.ts`     | MCP, in-process           | events emitted by server, sync and stores with a recording logger; no source, contents or query text                                                       |
+| `test/base.test.ts`        | integration (git)         | base ref resolution, defaults, merge-base, `BaseError` codes                                                                                               |
+| `test/base-index.test.ts`  | integration (git)         | base index from git objects equals the working-tree index, cache per sha, GC, locking                                                                      |
+| `test/diff.test.ts`        | unit                      | graph diff: files, entities, edges, broken dependents, determinism                                                                                         |
+| `test/diff-tool.test.ts`   | MCP, in-process           | `diff_vs_base`: output, errors, dirty flag, caps, logging                                                                                                  |
+| `test/ladybug.test.ts`     | integration (embedded)    | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback                                                                  |
 
 `test/fixtures/fake-graph.mjs` stands in for the binary: same CLI and output format, plus switchable
 failure modes, delays, shuffled output and a probe that records env, cwd, network and write access.
@@ -177,4 +208,3 @@ never a partial one.
 ### What still reaches the LLM
 
 Tool results (entity names, types, file paths, line numbers, metrics) are sent to whatever model your MCP client uses. Source code itself is not returned by any tool and is not stored in the index or in the graph store.
-

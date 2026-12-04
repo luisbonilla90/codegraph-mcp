@@ -6,16 +6,39 @@ import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { type MainDeps, main } from "../src/cli.ts";
-import { USAGE, indexPathFor, resolveConfig } from "../src/config.ts";
+import { type MainDeps, type ShutdownReason, main } from "../src/cli.ts";
+import { type Config, USAGE, indexPathFor, resolveConfig } from "../src/config.ts";
+import type { LogFields, Logger } from "../src/logger.ts";
 import { closeStores } from "../src/stores.ts";
 import { IS_DARWIN, envFor, fileMode, installFakeBinary, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
 
+type Rec = { level: string; event: string; fields: LogFields };
+
+/** Fake logger that records every event and counts close() calls. */
+function recorder() {
+  const records: Rec[] = [];
+  const logger = {
+    level: "info",
+    records,
+    closed: 0,
+    event(level: string, event: string, fields: LogFields = {}) {
+      records.push({ level, event, fields });
+    },
+    close() {
+      logger.closed++;
+    },
+  };
+  return logger as Logger & { records: Rec[]; closed: number };
+}
+
 function deps(env: Record<string, string>, connect?: (s: Server) => Promise<void>) {
   const logs: string[] = [];
   const servers: Server[] = [];
+  const logger = recorder();
+  const configs: Config[] = [];
+  const shutdown: Array<(r: ShutdownReason) => Promise<void>> = [];
   const d: MainDeps = {
     env,
     platform: process.platform,
@@ -26,8 +49,15 @@ function deps(env: Record<string, string>, connect?: (s: Server) => Promise<void
       (async (server) => {
         servers.push(server);
       }),
+    createLogger: (config) => {
+      configs.push(config);
+      return logger;
+    },
+    onShutdown: (h) => {
+      shutdown.push(h);
+    },
   };
-  return { d, logs, servers };
+  return { d, logs, servers, logger, configs, shutdown };
 }
 
 function setup(t: TestContext) {
@@ -174,7 +204,11 @@ describe("main: builtin indexer", () => {
     const base = tempDir(t);
     const repo = join(base, "repo");
     writeSampleRepo(repo);
-    const { d, logs, servers } = deps({ CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_REPO_ID: "r" });
+    const { d, logs, servers } = deps({
+      CODEGRAPH_HOME: join(base, "home"),
+      CODEGRAPH_REPO_ID: "r",
+      CODEGRAPH_BACKEND: "none",
+    });
     assert.equal(await main([repo], d), null);
     assert.equal(servers.length, 1);
     assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=r store=off"]);
@@ -184,7 +218,7 @@ describe("main: builtin indexer", () => {
     const base = tempDir(t);
     const repo = join(base, "repo");
     writeSampleRepo(repo);
-    const env = { CODEGRAPH_HOME: join(base, "home") };
+    const env = { CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_BACKEND: "none" };
     const { d, logs } = deps(env);
     assert.equal(await main(["--sync", repo], d), 0);
     assert.match(
@@ -213,5 +247,155 @@ describe("main: with an embedded graph store", () => {
     const { d, logs } = deps(env);
     assert.equal(await main(["--sync", repo], d), 0);
     assert.match(logs[0], /^Indexed .* in \d+ms: files=\? entities=\?; ladybug nodes=\d+ rels=\{/);
+  });
+});
+
+describe("main: logging", () => {
+  const builtinEnv = (base: string, extra: Record<string, string> = {}) => ({
+    CODEGRAPH_HOME: join(base, "home"),
+    CODEGRAPH_REPO_ID: "r",
+    CODEGRAPH_BACKEND: "none",
+    ...extra,
+  });
+
+  test("the logger is built from the resolved config; a usage error never creates one", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    const { d, configs } = deps(builtinEnv(base, { CODEGRAPH_LOG_DIR: join(base, "lg") }));
+    await main([repo], d);
+    assert.equal(configs.length, 1);
+    assert.equal(configs[0].logDir, join(base, "lg"));
+    const usage = deps({});
+    await main([], usage.d);
+    assert.equal(usage.configs.length, 0);
+  });
+
+  test("server.start reports indexer, store and level; server.stop closes the logger", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const { d, logger } = deps(builtinEnv(base), (server) => server.connect(serverTransport));
+    assert.equal(await main([repo], d), null);
+    assert.deepEqual(logger.records, [
+      {
+        level: "info",
+        event: "server.start",
+        fields: { indexer: "builtin", store: "off", logLevel: "info", logDir: join(base, "home", "logs") },
+      },
+    ]);
+    assert.equal(logger.closed, 0, "the logger lives as long as the server");
+    const client = new Client({ name: "t", version: "0" });
+    await client.connect(clientTransport);
+    await client.callTool({ name: "find_entity", arguments: { name: "x" } });
+    await client.close();
+    for (let i = 0; i < 100 && logger.closed === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(logger.closed, 1);
+    assert.deepEqual(
+      logger.records.map((r) => r.event),
+      ["server.start", "tool.call", "error", "tool.result", "server.stop"],
+    );
+  });
+
+  test("shutdown (stdin end, SIGTERM) logs server.stop once and closes the logger; later close is a no-op", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    const { d, logger, servers, shutdown } = deps(builtinEnv(base));
+    assert.equal(await main([repo], d), null);
+    assert.equal(shutdown.length, 1);
+    await shutdown[0]("stdin");
+    await shutdown[0]("SIGTERM");
+    servers[0].onclose?.();
+    assert.equal(logger.closed, 1);
+    const stops = logger.records.filter((r) => r.event === "server.stop");
+    assert.deepEqual(stops, [{ level: "info", event: "server.stop", fields: { reason: "stdin" } }]);
+  });
+
+  test("a binary-indexer server reports its indexer and a ladybug store its kind", async (t) => {
+    const { repo, env } = setup(t);
+    const bin = deps(env);
+    await main([repo], bin.d);
+    assert.equal(bin.logger.records[0].fields.indexer, "binary");
+
+    const base = tempDir(t);
+    const repo2 = join(base, "repo");
+    writeSampleRepo(repo2);
+    const lb = deps(builtinEnv(base, { CODEGRAPH_BACKEND: "ladybug", CODEGRAPH_LOG_LEVEL: "debug" }));
+    await main([repo2], lb.d);
+    assert.equal(lb.logger.records[0].fields.store, "ladybug");
+  });
+
+  test("a store opened by a tool call is logged through the server's logger", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    t.after(() => closeStores());
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const { d, logger } = deps(builtinEnv(base, { CODEGRAPH_BACKEND: "ladybug" }), (server) =>
+      server.connect(serverTransport),
+    );
+    await main([repo], d);
+    const client = new Client({ name: "t", version: "0" });
+    await client.connect(clientTransport);
+    t.after(() => client.close());
+    await client.callTool({ name: "find_entity", arguments: { name: "foo" } });
+    assert.ok(logger.records.some((r) => r.event === "store.open"));
+  });
+
+  test("a fatal start closes the logger and never logs server.start", async (t) => {
+    const { repo, env } = setup(t);
+    const { d, logger } = deps({ ...env, CODEGRAPH_BINARY_SHA256: "f".repeat(64) });
+    assert.equal(await main([repo], d), 1);
+    assert.equal(logger.closed, 1);
+    assert.deepEqual(logger.records, []);
+    const failed = deps(env, async () => {
+      throw "transport down";
+    });
+    assert.equal(await main([repo], failed.d), 1);
+    assert.equal(failed.logger.closed, 1);
+    assert.deepEqual(failed.logger.records, []);
+  });
+
+  test("--sync logs its events and closes the logger", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    const { d, logger } = deps(builtinEnv(base, { CODEGRAPH_INDEXER: "builtin" }));
+    assert.equal(await main(["--sync", repo], d), 0);
+    assert.deepEqual(
+      logger.records.map((r) => r.event),
+      ["index.build", "sync"],
+    );
+    assert.equal(logger.closed, 1);
+
+    const failing = deps(builtinEnv(base, { CODEGRAPH_INDEXER: "binary", CODEGRAPH_BINARY: join(base, "absent") }));
+    assert.equal(await main(["--sync", repo], failing.d), 1);
+    assert.ok(failing.logger.closed >= 1, "closed on failure too (close is idempotent)");
+  });
+
+  test("--sync with a store logs store.open through the same logger", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    t.after(() => closeStores());
+    const { d, logger } = deps(builtinEnv(base, { CODEGRAPH_INDEXER: "builtin", CODEGRAPH_BACKEND: "ladybug" }));
+    assert.equal(await main(["--sync", repo], d), 0);
+    assert.deepEqual(
+      logger.records.map((r) => r.event),
+      ["index.build", "store.open", "store.reload", "sync"],
+    );
+  });
+
+  test("--index-only closes the logger, also when the indexer fails", async (t) => {
+    const { base, repo, env, fake } = setup(t);
+    const ok = deps(env);
+    assert.equal(await main(["--index-only", repo, join(base, "o.json")], ok.d), 0);
+    assert.equal(ok.logger.closed, 1);
+    fake.setBehavior({ mode: "fail" });
+    const bad = deps(env);
+    assert.equal(await main(["--index-only", repo, join(base, "p.json")], bad.d), 1);
+    assert.equal(bad.logger.closed, 1);
   });
 });

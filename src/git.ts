@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 // Change history signals for files, from `git log` run locally (never fetches). Author
 // identities are reduced to counts: no names or emails leave this module.
@@ -27,24 +28,124 @@ export const HISTORY_DAYS = 180;
 export const MAX_FILES_PER_COMMIT_FOR_COUPLING = 20;
 export const MIN_CO_CHANGES = 2;
 
-function git(directory: string, args: string[]): Promise<string | undefined> {
+/**
+ * Environment for every git child: minimal (no inherited GIT_* variables, HOME unreadable) plus
+ * switches that keep user/system config, optional locks and replace refs out of the picture.
+ */
+export function gitEnv(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: "/nonexistent",
+    LANG: "C",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    // Partial clones must never fetch missing objects (network, remote.*.uploadpack, ssh/credential helpers).
+    GIT_NO_LAZY_FETCH: "1",
+  };
+}
+
+/** Leading `-c` options for every git child; `protocol.allow=never` backs up GIT_NO_LAZY_FETCH on older gits. */
+const GIT_CONFIG_ARGS = ["-c", "protocol.allow=never"];
+
+/** Runs git in `directory`; resolves to stdout, or undefined on any failure. */
+export function runGit(directory: string, args: string[]): Promise<string | undefined> {
   return new Promise((resolve) => {
     execFile(
       "git",
-      ["-C", directory, ...args],
-      {
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
-        maxBuffer: 256 * 1024 * 1024,
-        timeout: 120_000,
-      },
+      ["-C", directory, ...GIT_CONFIG_ARGS, ...args],
+      { env: gitEnv(), maxBuffer: 256 * 1024 * 1024, timeout: 120_000 },
       (error, stdout) => resolve(error ? undefined : stdout),
     );
   });
 }
 
+/** Synchronous git returning raw stdout, or undefined on any failure (including output over maxBuffer). */
+export function runGitSync(
+  directory: string,
+  args: string[],
+  o: { input?: Buffer; maxBuffer?: number } = {},
+): Buffer | undefined {
+  try {
+    return execFileSync("git", ["-C", directory, ...GIT_CONFIG_ARGS, ...args], {
+      env: gitEnv(),
+      input: o.input,
+      maxBuffer: o.maxBuffer ?? 256 * 1024 * 1024,
+      timeout: 120_000,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export type TreeEntry = { mode: string; type: string; sha: string; size: number; path: string };
+
+/** Parses `git ls-tree -r -z --long` output. Size is -1 for entries without one (gitlinks). */
+export function parseLsTree(out: Buffer): TreeEntry[] {
+  const entries: TreeEntry[] = [];
+  for (const record of out.toString("utf-8").split("\0")) {
+    const m = /^(\d+) (\w+) ([0-9a-f]+) +(\d+|-)\t([\s\S]+)$/.exec(record);
+    if (!m) continue;
+    entries.push({ mode: m[1], type: m[2], sha: m[3], size: m[4] === "-" ? -1 : Number(m[4]), path: m[5] });
+  }
+  return entries;
+}
+
+/**
+ * Every entry of commit/tree `sha` under `directory` (paths relative to it when it is a
+ * subdirectory of the repo). Undefined when git fails, including in a partial clone whose
+ * blob sizes are not local (git never fetches them).
+ */
+export function listTree(directory: string, sha: string): TreeEntry[] | undefined {
+  const out = runGitSync(directory, ["ls-tree", "-r", "-z", "--long", sha]);
+  return out && parseLsTree(out);
+}
+
+/**
+ * Raw contents of blobs by sha through one `cat-file --batch` (no filters, no textconv). Missing
+ * shas are absent from the result; blobs that would push the total over `totalBytes` are skipped.
+ */
+export function readBlobs(directory: string, shas: string[], totalBytes: number): Map<string, Buffer> {
+  const result = new Map<string, Buffer>();
+  const unique = [...new Set(shas)];
+  if (unique.length === 0) return result;
+  const out = runGitSync(directory, ["cat-file", "--batch"], {
+    input: Buffer.from(`${unique.join("\n")}\n`),
+    maxBuffer: totalBytes + unique.length * 256 + 1024 * 1024,
+  });
+  if (!out) return result;
+  let used = 0;
+  let pos = 0;
+  while (pos < out.length) {
+    const nl = out.indexOf(10, pos);
+    if (nl < 0) break; // malformed output: no header terminator
+    const [sha, type, size] = out.toString("latin1", pos, nl).split(" ");
+    pos = nl + 1;
+    if (type === undefined || size === undefined) continue; // "<sha> missing"
+    const end = pos + Number(size);
+    if (type === "blob" && used + Number(size) <= totalBytes) {
+      result.set(sha, Buffer.from(out.subarray(pos, end)));
+      used += Number(size);
+    }
+    pos = end + 1;
+  }
+  return result;
+}
+
+/** Git object id of a blob: sha256 when `hexLength` is 64, sha1 otherwise. */
+export function gitBlobSha(content: Buffer, hexLength: number): string {
+  return createHash(hexLength === 64 ? "sha256" : "sha1")
+    .update(`blob ${content.length}\0`)
+    .update(content)
+    .digest("hex");
+}
+
 /** HEAD commit of the repo containing `directory`, or undefined when it is not a git work tree. */
 export async function gitHead(directory: string): Promise<string | undefined> {
-  return (await git(directory, ["rev-parse", "HEAD"]))?.trim() || undefined;
+  return (await runGit(directory, ["rev-parse", "HEAD"]))?.trim() || undefined;
 }
 
 /**
@@ -116,10 +217,13 @@ export function parseLog(output: string, keep: (path: string) => boolean): Omit<
 export async function readHistory(directory: string, keep: (path: string) => boolean): Promise<GitHistory | undefined> {
   const head = await gitHead(directory);
   if (!head) return undefined;
-  const log = await git(directory, [
+  const log = await runGit(directory, [
     "log",
     `--since=${HISTORY_DAYS}.days`,
+    "--no-ext-diff",
+    "--no-textconv",
     "--no-merges",
+    "--no-show-signature",
     "--no-renames",
     "--relative",
     "--numstat",

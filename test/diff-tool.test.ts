@@ -1,0 +1,270 @@
+// diff_vs_base tool: base resolution, the diff of a feature branch plus uncommitted work, notes,
+// error pass-through and logging, on real throwaway git repos with the builtin indexer.
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import os from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { type Config, resolveConfig } from "../src/config.ts";
+import { diffVsBase } from "../src/diff-tool.ts";
+import type { LogFields, LogLevel, Logger } from "../src/logger.ts";
+import { type ServerDeps, callTool } from "../src/server.ts";
+import { closeStores, openStore } from "../src/stores.ts";
+import { resetFreshness } from "../src/sync.ts";
+import { gitRepo, tempDir, writeFiles } from "./helpers.ts";
+
+type T = Parameters<typeof tempDir>[0];
+type Rec = { level: string; event: string; fields: LogFields };
+
+const FILES: Record<string, string> = {
+  "src/a.ts": "export function a() { return 1; }\n",
+  "src/old.ts": "import { a } from './a';\nexport function old() { return a(); }\n",
+  "src/user.ts": "import { old } from './old';\nexport function user() { return old(); }\n",
+  "tests/a.test.ts": "import { a } from '../src/a';\nexport function t() { return a(); }\n",
+  "README.md": "# x\n",
+};
+
+function setup(t: T, backend: "ladybug" | "none" = "ladybug", extra: Record<string, string> = {}) {
+  const repo = gitRepo(t, FILES);
+  const home = tempDir(t, "codegraph-home-");
+  const config: Config = resolveConfig(
+    repo.root,
+    { CODEGRAPH_HOME: home, CODEGRAPH_BACKEND: backend, CODEGRAPH_INDEXER: "builtin", ...extra },
+    process.platform,
+    os.homedir(),
+  );
+  const records: Rec[] = [];
+  const logger: Logger = {
+    level: "debug" as LogLevel,
+    event: (level, event, fields = {}) => records.push({ level, event, fields }),
+    close() {},
+  };
+  const deps: ServerDeps = { store: (c) => openStore(c, logger), logger };
+  t.after(() => closeStores());
+  resetFreshness();
+  return { repo, config, deps, records };
+}
+
+/** feature branch: adds src/c.ts (uses a), removes src/old.ts, edits src/a.ts. */
+function branchOff(repo: ReturnType<typeof gitRepo>) {
+  repo.git("checkout", "-q", "-b", "feature");
+  writeFiles(repo.root, {
+    "src/c.ts": "import { a } from './a';\nexport function c() { return a() + 1; }\n",
+    "src/a.ts": "export function a() { return 1; }\nexport function a2() { return 2; }\n",
+  });
+  rmSync(join(repo.root, "src/old.ts"));
+  repo.commit("feature");
+}
+
+describe("diffVsBase", () => {
+  test("feature branch against main: files, entities, broken dependents, tests, notes, log", async (t) => {
+    const { repo, config, deps, records } = setup(t);
+    branchOff(repo);
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal(r.base.ref, "main");
+    assert.equal(r.base.source, "default");
+    assert.equal(r.base.sha, repo.git("rev-parse", "main").trim());
+    assert.equal(r.base.refSha, r.base.sha);
+    assert.deepEqual(r.head, { sha: repo.git("rev-parse", "HEAD").trim(), dirty: false });
+    assert.deepEqual(r.files.added.items, ["src/c.ts"]);
+    assert.deepEqual(r.files.removed.items, ["src/old.ts"]);
+    assert.deepEqual(r.files.modified.items, ["src/a.ts"]);
+    assert.ok(r.entities.added.items.some((e) => e.qname === "c"));
+    assert.ok(r.entities.added.items.some((e) => e.qname === "a2"));
+    assert.ok(r.entities.removed.items.some((e) => e.qname === "old"));
+    assert.ok(r.brokenDependents.items.some((b) => b.removed.qname === "old"));
+    assert.deepEqual(r.testsToRun, ["tests/a.test.ts"]);
+    assert.equal(r.truncated, false);
+    assert.deepEqual(r.notes, [
+      "testsToRun lists whole test files reaching the changed files; it over-reports.",
+      "brokenDependents over-reports: an entity moved to another file counts as removed (moves are not detected yet).",
+    ]);
+    assert.ok(!JSON.stringify(r).includes("return a()"), "no source code in the output");
+    const ev = records.find((x) => x.event === "diff");
+    assert.equal(ev?.level, "info");
+    assert.equal(ev?.fields.baseCached, false);
+    assert.equal(ev?.fields.dirty, false);
+    assert.equal(ev?.fields.onBase, false);
+    assert.ok(records.some((x) => x.event === "index.build" && x.fields.base === true));
+  });
+
+  test("on the base branch: only uncommitted work, with a note; dirty reflects the work tree", async (t) => {
+    const { repo, config, deps } = setup(t);
+    const clean = await diffVsBase(config, {}, deps);
+    assert.equal(clean.head.dirty, false);
+    assert.equal(clean.base.sha, clean.head.sha);
+    assert.deepEqual(clean.files.added.items, []);
+    assert.deepEqual(clean.testsToRun, []);
+    assert.match(clean.notes[0], /^HEAD is the merge-base with 'main'/);
+
+    writeFiles(repo.root, {
+      "src/new.ts": "import { a } from './a';\nexport function fresh() { return a(); }\n",
+      "src/a.ts": "export function a() { return 2; }\n",
+    });
+    resetFreshness();
+    const dirty = await diffVsBase(config, {}, deps);
+    assert.equal(dirty.head.dirty, true);
+    assert.deepEqual(dirty.files.added.items, ["src/new.ts"]);
+    assert.deepEqual(dirty.files.modified.items, ["src/a.ts"]);
+    assert.deepEqual(dirty.testsToRun, ["tests/a.test.ts"]);
+  });
+
+  test("explicit base and CODEGRAPH_BASE_BRANCH; the ref is echoed as given", async (t) => {
+    const { repo, config, deps } = setup(t, "ladybug", { CODEGRAPH_BASE_BRANCH: "release" });
+    repo.git("branch", "release");
+    repo.git("tag", "v1");
+    branchOff(repo);
+    const env = await diffVsBase(config, {}, deps);
+    assert.deepEqual([env.base.ref, env.base.source], ["release", "env"]);
+    resetFreshness();
+    const arg = await diffVsBase(config, { base: "v1" }, deps);
+    assert.deepEqual([arg.base.ref, arg.base.source], ["v1", "arg"]);
+    assert.deepEqual(arg.files, env.files);
+  });
+
+  test("backend none: no testsToRun, with a note", async (t) => {
+    const { repo, config, deps } = setup(t, "none");
+    branchOff(repo);
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal("testsToRun" in r, false);
+    assert.equal(r.notes[0], "Graph store disabled (CODEGRAPH_BACKEND=none): testsToRun is not available.");
+    assert.match(r.notes[1], /^brokenDependents over-reports/);
+    assert.deepEqual(r.files.added.items, ["src/c.ts"]);
+  });
+
+  test("two calls give byte-identical output (second uses the cached base index)", async (t) => {
+    const { repo, config, deps, records } = setup(t);
+    branchOff(repo);
+    const one = JSON.stringify(await diffVsBase(config, {}, deps));
+    resetFreshness();
+    const two = JSON.stringify(await diffVsBase(config, {}, deps));
+    assert.equal(one, two);
+    assert.deepEqual(
+      records.filter((x) => x.event === "diff").map((x) => x.fields.baseCached),
+      [false, true],
+    );
+  });
+
+  test("maxItems caps the lists and says so", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("checkout", "-q", "-b", "many");
+    writeFiles(repo.root, {
+      "src/n1.ts": "export const n1 = 1;\n",
+      "src/n2.ts": "export const n2 = 1;\n",
+      "src/n3.ts": "export const n3 = 1;\n",
+    });
+    repo.commit("many");
+    const r = await diffVsBase(config, { maxItems: 1 }, deps);
+    assert.equal(r.files.added.items.length, 1);
+    assert.equal(r.files.added.total, 3);
+    assert.equal(r.truncated, true);
+    assert.ok(r.notes.some((n) => n.startsWith("Some lists are capped")));
+  });
+
+  test("more than 50 changed files: testsToRun is computed for the first 50 and flagged", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("checkout", "-q", "-b", "wide");
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 52; i++) files[`src/w${String(i).padStart(2, "0")}.ts`] = `export const w${i} = ${i};\n`;
+    writeFiles(repo.root, files);
+    repo.commit("wide");
+    const r = await diffVsBase(config, { maxItems: 100 }, deps);
+    assert.equal(r.files.added.total, 52);
+    assert.equal(r.truncated, true);
+    assert.ok(r.notes.some((n) => n.startsWith("Some lists are capped")));
+    assert.ok(r.notes.some((n) => n.startsWith("testsToRun is computed from the first 50 of 52")));
+  });
+
+  test("testsToRun does not depend on maxItems", async (t) => {
+    const { repo, config, deps } = setup(t);
+    writeFiles(repo.root, { "src/0.ts": "export const zero = 0;\n" });
+    repo.commit("zero");
+    repo.git("checkout", "-q", "-b", "tests");
+    writeFiles(repo.root, {
+      "src/0.ts": "export const zero = 1;\n",
+      "src/a.ts": "export function a() { return 3; }\n",
+    });
+    repo.commit("edit");
+    const r = await diffVsBase(config, { maxItems: 1 }, deps);
+    assert.deepEqual(r.files.modified.items, ["src/0.ts"]);
+    assert.deepEqual(r.testsToRun, ["tests/a.test.ts"]);
+    assert.ok(!("changedFiles" in r));
+  });
+
+  test("a file added within the freshness window shows up in the next call", async (t) => {
+    const { repo, config, deps } = setup(t);
+    assert.deepEqual((await diffVsBase(config, {}, deps)).files.added.items, []);
+    writeFiles(repo.root, { "src/late.ts": "export const late = 1;\n" });
+    const r = await diffVsBase(config, {}, deps);
+    assert.deepEqual(r.files.added.items, ["src/late.ts"]);
+    assert.equal(r.head.dirty, true);
+  });
+
+  test("a throwing logger does not change the output", async (t) => {
+    const { repo, config, deps } = setup(t);
+    branchOff(repo);
+    const expected = JSON.stringify(await diffVsBase(config, {}, deps));
+    const throwing: Logger = {
+      level: "debug",
+      event: () => {
+        throw new Error("log sink down");
+      },
+      close() {},
+    };
+    resetFreshness();
+    const mute: ServerDeps = { store: (c) => openStore(c, throwing), logger: throwing };
+    assert.equal(JSON.stringify(await diffVsBase(config, {}, mute)), expected);
+    const r = await callTool(config, "diff_vs_base", {}, mute);
+    assert.notEqual(r.isError, true);
+    assert.deepEqual(JSON.parse(r.content[0].text), JSON.parse(expected));
+  });
+});
+
+describe("diff_vs_base tool", () => {
+  const call = async (config: Config, deps: ServerDeps, args: unknown) => {
+    resetFreshness();
+    return callTool(config, "diff_vs_base", args, deps);
+  };
+
+  test("returns JSON and logs tool.result", async (t) => {
+    const { repo, config, deps, records } = setup(t);
+    branchOff(repo);
+    const r = await call(config, deps, { maxItems: 10 });
+    assert.notEqual(r.isError, true);
+    assert.deepEqual(JSON.parse(r.content[0].text).files.added.items, ["src/c.ts"]);
+    const res = records.find((x) => x.event === "tool.result");
+    assert.equal(res?.fields.tool, "diff_vs_base");
+    assert.equal(res?.fields.ok, true);
+  });
+
+  test("git errors pass through; invalid arguments and the binary indexer are errors", async (t) => {
+    const { repo, config, deps } = setup(t);
+    const message = async (args: unknown) => {
+      const r = await call(config, deps, args);
+      assert.equal(r.isError, true);
+      return r.content[0].text;
+    };
+    assert.equal(await message({ base: "nope" }), "base ref 'nope' does not exist or is not a commit");
+    assert.equal(await message({ base: "--evil" }), "base ref is not a valid git ref name");
+    assert.match(await message({ maxItems: 0 }), /^Error: Invalid arguments for diff_vs_base/);
+    repo.git("checkout", "-q", "--orphan", "island");
+    repo.commit("island");
+    assert.match(await message({ base: "main" }), /share no history/);
+  });
+
+  test("the binary indexer is refused", async (t) => {
+    const { config, deps } = setup(t);
+    const r = await call({ ...config, indexer: "binary" }, deps, {});
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /needs the builtin indexer/);
+  });
+
+  test("outside a git repository", async (t) => {
+    const { config, deps } = setup(t);
+    const plain = tempDir(t, "codegraph-plain-");
+    writeFiles(plain, { "a.ts": "export const a = 1;\n" });
+    const r = await call({ ...config, directory: plain }, deps, {});
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /is not a git work tree/);
+  });
+});

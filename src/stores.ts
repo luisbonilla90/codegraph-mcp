@@ -1,12 +1,12 @@
-import type { Neo4jConfig } from "./config.ts";
+import { type LogFields, type LogLevel, type Logger, NOOP_LOGGER } from "./logger.ts";
 import { PROJECTION_VERSION } from "./projection.ts";
 import type { GraphStore } from "./store.ts";
 
 // Composition root for graph stores: which backends exist, how a target is identified and how a
-// store is opened. Adding a backend means a new adapter plus one case here; domain code and the
-// store port do not change.
+// store is opened. Adding a backend means a new adapter, a new StoreConfig variant and one case
+// here; domain code and the store port do not change.
 
-export type StoreConfig = { kind: "neo4j"; neo4j: Neo4jConfig } | { kind: "ladybug"; dir: string };
+export type StoreConfig = { kind: "ladybug"; dir: string };
 
 /**
  * Identity of a store target plus the projection schema version: when it changes, the repo must
@@ -14,12 +14,20 @@ export type StoreConfig = { kind: "neo4j"; neo4j: Neo4jConfig } | { kind: "ladyb
  */
 export function storeKey(c: StoreConfig | undefined): string | null {
   if (!c) return null;
-  const target = c.kind === "neo4j" ? `${c.neo4j.uri}/${c.neo4j.database}` : `ladybug:${c.dir}`;
-  return `${target}#p${PROJECTION_VERSION}`;
+  return `ladybug:${c.dir}#p${PROJECTION_VERSION}`;
 }
 
-async function open(c: StoreConfig): Promise<GraphStore> {
-  if (c.kind === "neo4j") return (await import("./neo4j.ts")).openNeo4jStore(c.neo4j);
+/** Logs one event; a logger that throws must never change what a tool or a sync does. */
+export function logEvent(logger: Logger, level: Exclude<LogLevel, "off">, event: string, fields?: LogFields): void {
+  try {
+    logger.event(level, event, fields);
+  } catch {
+    // logging is best effort
+  }
+}
+
+async function open(c: StoreConfig, logger: Logger): Promise<GraphStore> {
+  const t0 = Date.now();
   let mod: typeof import("./ladybug.ts");
   try {
     mod = await import("./ladybug.ts");
@@ -29,17 +37,19 @@ async function open(c: StoreConfig): Promise<GraphStore> {
       `LadybugDB backend unavailable (${reason}). Install dependencies with \`npm ci\` in codegraph-hardened (prebuilt @ladybugdb/core for linux/darwin x64/arm64, win32 x64).`,
     );
   }
-  return mod.openLadybugStore(c.dir);
+  const store = await mod.openLadybugStore(c.dir);
+  logEvent(logger, "info", "store.open", { kind: c.kind, ms: Date.now() - t0 });
+  return store;
 }
 
 const cache = new Map<string, Promise<GraphStore>>();
 
-/** Opens a store (one per target per process; reused across tool calls). */
-export function openStore(c: StoreConfig): Promise<GraphStore> {
+/** Opens a store (one per target per process; reused across tool calls). Logs store.open on a cache miss. */
+export function openStore(c: StoreConfig, logger: Logger = NOOP_LOGGER): Promise<GraphStore> {
   const key = storeKey(c) as string;
   let s = cache.get(key);
   if (!s) {
-    s = open(c);
+    s = open(c, logger);
     s.catch(() => cache.delete(key));
     cache.set(key, s);
   }

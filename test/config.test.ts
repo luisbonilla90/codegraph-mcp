@@ -11,10 +11,8 @@ import {
   expandHome,
   indexPathFor,
   parseCli,
-  readEnvFile,
   repoHash,
   resolveConfig,
-  resolveNeo4j,
   resolveStore,
 } from "../src/config.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
@@ -40,7 +38,7 @@ describe("resolveConfig", () => {
       directory: "/repo/b",
       repoId: "b",
       indexer: "builtin",
-      store: undefined,
+      store: { kind: "ladybug", dir: "/home/tester/.codegraph/ladybug" },
       homeDir: "/home/tester/.codegraph",
       binaryPath: "/home/tester/.codegraph/bin/graph",
       expectedSha256: PINNED_BINARY_SHA256,
@@ -48,6 +46,8 @@ describe("resolveConfig", () => {
       viewsDir: "/home/tester/.codegraph/views",
       useSandbox: true,
       timeoutMs: DEFAULT_INDEX_TIMEOUT_MS,
+      logDir: "/home/tester/.codegraph/logs",
+      logLevel: "info",
     });
     assert.equal(DEFAULT_INDEX_TIMEOUT_MS, 600_000);
   });
@@ -74,6 +74,30 @@ describe("resolveConfig", () => {
     assert.equal(c.useSandbox, false);
     assert.equal(c.timeoutMs, 1500);
   });
+
+  test("log settings: defaults, overrides, ~ expansion, base branch", () => {
+    const d = resolveConfig("/r", { CODEGRAPH_HOME: "/cg" }, "linux", HOME);
+    assert.equal(d.logDir, "/cg/logs");
+    assert.equal(d.logLevel, "info");
+    assert.equal("baseBranch" in d, false);
+    const c = resolveConfig(
+      "/r",
+      { CODEGRAPH_LOG_DIR: "~/logs/./x", CODEGRAPH_LOG_LEVEL: "debug", CODEGRAPH_BASE_BRANCH: "develop" },
+      "linux",
+      HOME,
+    );
+    assert.equal(c.logDir, "/home/tester/logs/x");
+    assert.equal(c.logLevel, "debug");
+    assert.equal(c.baseBranch, "develop");
+    assert.equal(resolveConfig("/r", { CODEGRAPH_LOG_LEVEL: "off" }, "linux", HOME).logLevel, "off");
+    assert.equal("baseBranch" in resolveConfig("/r", { CODEGRAPH_BASE_BRANCH: "" }, "linux", HOME), false);
+  });
+
+  for (const bad of ["", "INFO", "trace", "verbose"]) {
+    test(`rejects CODEGRAPH_LOG_LEVEL=${JSON.stringify(bad)}`, () => {
+      assert.throws(() => resolveConfig("/r", { CODEGRAPH_LOG_LEVEL: bad }, "linux", HOME), UsageError);
+    });
+  }
 
   test("relative directory resolves against cwd", () => {
     assert.equal(resolveConfig("some/dir", {}, "darwin", HOME).directory, join(process.cwd(), "some/dir"));
@@ -155,51 +179,8 @@ describe("index path", () => {
   });
 });
 
-describe("Neo4j and indexer settings", () => {
+describe("indexer and graph store settings", () => {
   const home = "/home/tester";
-  test("no password: Neo4j disabled", () => {
-    assert.equal(resolveNeo4j({}, "/nonexistent-cg-home"), undefined);
-  });
-
-  test("env values and defaults", () => {
-    assert.deepEqual(resolveNeo4j({ NEO4J_PASSWORD: "pw" }, "/nonexistent-cg-home"), {
-      uri: "bolt://127.0.0.1:7707",
-      user: "neo4j",
-      password: "pw",
-      database: "neo4j",
-    });
-  });
-
-  test("$CODEGRAPH_HOME/neo4j.env is read; env wins", (t) => {
-    const dir = tempDir(t);
-    writeFiles(dir, {
-      "neo4j.env": "# comment\n\nNEO4J_PASSWORD='from-file'\nNEO4J_USER=u\nNEO4J_URI=neo4j://localhost:1\nnot-a-pair\n",
-    });
-    assert.deepEqual(readEnvFile(join(dir, "neo4j.env")), {
-      NEO4J_PASSWORD: "from-file",
-      NEO4J_USER: "u",
-      NEO4J_URI: "neo4j://localhost:1",
-    });
-    const c = resolveNeo4j({ NEO4J_DATABASE: "db2" }, dir);
-    assert.deepEqual(c, { uri: "neo4j://localhost:1", user: "u", password: "from-file", database: "db2" });
-    assert.equal(resolveNeo4j({ NEO4J_PASSWORD: "env" }, dir)?.password, "env");
-  });
-
-  test("non-loopback hosts are refused unless allowed; bad URIs are usage errors", () => {
-    assert.throws(
-      () => resolveNeo4j({ NEO4J_PASSWORD: "p", NEO4J_URI: "bolt://db.example.com:7687" }, "/x"),
-      /not loopback/,
-    );
-    assert.equal(
-      resolveNeo4j(
-        { NEO4J_PASSWORD: "p", NEO4J_URI: "bolt://db.example.com:7687", CODEGRAPH_NEO4J_ALLOW_REMOTE: "1" },
-        "/x",
-      )?.uri,
-      "bolt://db.example.com:7687",
-    );
-    assert.throws(() => resolveNeo4j({ NEO4J_PASSWORD: "p", NEO4J_URI: "::nope" }, "/x"), UsageError);
-  });
-
   test("indexer selection and repo id", () => {
     assert.equal(resolveConfig("/r/app", { CODEGRAPH_INDEXER: "binary" }, "linux", home).indexer, "binary");
     assert.throws(
@@ -212,12 +193,8 @@ describe("Neo4j and indexer settings", () => {
 
   test("graph store selection", (t) => {
     const cgHome = "/nonexistent-cg-home";
-    assert.equal(resolveStore({}, cgHome), undefined, "no backend, no password: JSON only");
-    assert.deepEqual(resolveStore({ NEO4J_PASSWORD: "pw" }, cgHome), {
-      kind: "neo4j",
-      neo4j: { uri: "bolt://127.0.0.1:7707", user: "neo4j", password: "pw", database: "neo4j" },
-    });
-    assert.equal(resolveStore({ NEO4J_PASSWORD: "pw", CODEGRAPH_BACKEND: "none" }, cgHome), undefined);
+    assert.deepEqual(resolveStore({}, cgHome), { kind: "ladybug", dir: "/nonexistent-cg-home/ladybug" }, "default");
+    assert.equal(resolveStore({ CODEGRAPH_BACKEND: "none" }, cgHome), undefined);
     assert.deepEqual(resolveStore({ CODEGRAPH_BACKEND: "ladybug" }, cgHome), {
       kind: "ladybug",
       dir: "/nonexistent-cg-home/ladybug",
@@ -226,7 +203,7 @@ describe("Neo4j and indexer settings", () => {
       kind: "ladybug",
       dir: "/home/tester/graphs",
     });
-    assert.throws(() => resolveStore({ CODEGRAPH_BACKEND: "neo4j" }, cgHome), /needs NEO4J_PASSWORD/);
+    assert.throws(() => resolveStore({ CODEGRAPH_BACKEND: "neo4j" }, cgHome), /CODEGRAPH_BACKEND must be one of/);
     assert.throws(() => resolveStore({ CODEGRAPH_BACKEND: "kuzu" }, cgHome), /CODEGRAPH_BACKEND must be one of/);
     const c = resolveConfig("/r", { CODEGRAPH_BACKEND: "ladybug", CODEGRAPH_HOME: tempDir(t) }, "linux", home);
     assert.equal(c.store?.kind, "ladybug");

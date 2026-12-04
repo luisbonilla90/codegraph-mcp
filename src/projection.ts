@@ -2,8 +2,7 @@ import type { GitHistory } from "./git.ts";
 import type { Graph, GraphNode } from "./graph.ts";
 
 // Backend-agnostic projection of the JSON index into nodes and relationships. Every graph
-// store (Neo4j, LadybugDB) loads the same Projection, so what a query can see does not
-// depend on the backend. Never carries source code: only scalars and homogeneous lists.
+// store loads the same Projection, so what a query can see does not depend on the backend. Never carries source code: only scalars and homogeneous lists.
 
 export type Row = Record<string, unknown>;
 

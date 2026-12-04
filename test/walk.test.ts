@@ -3,7 +3,15 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { MAX_FILE_BYTES, MINIFIED_LINE_CHARS, gitListFiles, looksMinified, walkSources } from "../src/walk.ts";
+import {
+  MAX_FILE_BYTES,
+  MINIFIED_LINE_CHARS,
+  classifyPath,
+  gitListFiles,
+  looksMinified,
+  looksMinifiedBuffer,
+  walkSources,
+} from "../src/walk.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 const FILES: Record<string, string> = {
@@ -173,5 +181,27 @@ describe("walkSources", () => {
     assert.equal(looksMinified(join(root, "a.js")), false);
     assert.equal(looksMinified(join(root, "b.js")), true);
     assert.equal(looksMinified(join(root, "missing.js")), false);
+  });
+
+  test("looksMinifiedBuffer", () => {
+    assert.equal(looksMinifiedBuffer(Buffer.from("short\nlines\n")), false);
+    assert.equal(looksMinifiedBuffer(Buffer.from("z".repeat(MINIFIED_LINE_CHARS + 1))), true);
+    assert.equal(
+      looksMinifiedBuffer(Buffer.from(`${"z".repeat(MINIFIED_LINE_CHARS)}\n${"z".repeat(MINIFIED_LINE_CHARS)}`)),
+      false,
+    );
+  });
+
+  test("classifyPath", () => {
+    assert.equal(classifyPath("src/a.ts"), "ok");
+    assert.equal(classifyPath("A.TSX"), "ok");
+    assert.equal(classifyPath("notes.md"), "not-source");
+    assert.equal(classifyPath("node_modules/p/index.js"), "excluded-dir");
+    assert.equal(classifyPath(".cache/x.ts"), "excluded-dir");
+    assert.equal(classifyPath("dist/out.js"), "excluded-dir");
+    assert.equal(classifyPath("src/c.d.ts"), "declaration");
+    assert.equal(classifyPath("src/c.d.mts"), "declaration");
+    assert.equal(classifyPath("src/bundle.min.js"), "minified");
+    assert.equal(classifyPath("dist.ts"), "ok");
   });
 });

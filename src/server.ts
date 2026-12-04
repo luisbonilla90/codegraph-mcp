@@ -2,13 +2,16 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, ToolSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import { BaseError } from "./base.ts";
 import { type Config, indexPathFor } from "./config.ts";
+import { diffVsBase, syncDeps } from "./diff-tool.ts";
 import { NotFoundError, listEntityRelationships, listFileEntities, loadGraph } from "./graph.ts";
 import { runIndexer } from "./indexer.ts";
+import { type LogFields, type Logger, NOOP_LOGGER, errorFields, hashQuery } from "./logger.ts";
 import { QueryError, cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "./queries.ts";
 import { UnsafeQueryError } from "./query-guard.ts";
 import type { GraphStore } from "./store.ts";
-import { type StoreConfig, openStore } from "./stores.ts";
+import { type StoreConfig, logEvent, openStore } from "./stores.ts";
 import { type SyncDeps, type SyncResult, ensureFresh } from "./sync.ts";
 
 export const SERVER_NAME = "mcp-server-codegraph";
@@ -53,6 +56,11 @@ const CypherArgsSchema = z.object({
     .min(1)
     .describe("read-only Cypher in the active backend's dialect; $repo is bound to this repository"),
   params: z.record(z.unknown()).optional(),
+});
+
+const DiffArgsSchema = z.object({
+  base: z.string().min(1).max(200).optional().describe("base ref (branch, tag or commit); default: the formal branch"),
+  maxItems: z.number().int().min(1).max(500).optional().describe("cap per list (default 50, max 500)"),
 });
 
 const ToolInputSchema = ToolSchema.shape.inputSchema;
@@ -109,15 +117,26 @@ export const TOOLS = [
   {
     name: "cypher_read",
     description:
-      "Code graph: run a read-only Cypher query (writes, LOAD/COPY/INSTALL and procedures other than schema listing are rejected; 10 s timeout, 200 rows). Filter by repo with $repo. Neo4j backend: nodes :CodeNode plus a kind label (File/Function/Method/Class/Interface/Type/Enum/Folder) with properties repo, file, name, qname, kind, start, end, loc, cc, exported, fanIn, fanOut, isTest, module, commits, churn. LadybugDB backend: a single :CodeNode table (filter on kind instead of labels; startLine/endLine instead of start/end) and one database per repo. Relationships in both: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, OVERRIDES, IMPORTS, CO_CHANGES {count}.",
+      "Code graph: run a read-only Cypher query on the embedded LadybugDB graph of this repo (writes, LOAD/COPY/INSTALL, settings and procedures other than show_tables/table_info are rejected; 10 s timeout, 200 rows). $repo is bound to this repo. Nodes: a single :CodeNode table (filter on kind: File/Function/Method/Class/Interface/Type/Enum/Folder) with properties id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, exported, fanIn, fanOut, isTest, commits, churn; :CodeRepo {id, path, head}. Relationships: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, OVERRIDES, IMPORTS, CO_CHANGES {count}.",
 
     inputSchema: zodToJsonSchema(CypherArgsSchema) as ToolInput,
   },
+  {
+    name: "diff_vs_base",
+    description:
+      "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch). Reports files and entities added/removed, entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run. Entities changed in place ('modified') are not detected yet: only added/removed plus the entities of modified files. The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
+    inputSchema: zodToJsonSchema(DiffArgsSchema) as ToolInput,
+  },
 ];
 
-export type ServerDeps = { store: (c: StoreConfig) => Promise<GraphStore>; sync?: SyncDeps };
+export type ServerDeps = { store: (c: StoreConfig) => Promise<GraphStore>; sync?: SyncDeps; logger: Logger };
 
-const defaultServerDeps: ServerDeps = { store: openStore };
+const defaultServerDeps: ServerDeps = { store: openStore, logger: NOOP_LOGGER };
+
+/** What a tool call reveals to the log: counts and a query hash, never the query, its rows or any source. */
+type ToolMeta = { rows?: number; truncated?: boolean; guard?: "accepted" | "rejected"; hash?: string; length?: number };
+
+const CYPHER_MAX_ROWS = 200;
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -131,8 +150,7 @@ function parse<T>(schema: z.ZodType<T>, tool: string, args: unknown): T {
 }
 
 export const NO_STORE_MESSAGE =
-  "No graph store configured: set CODEGRAPH_BACKEND=ladybug (embedded, no server) or NEO4J_PASSWORD " +
-  "(env or $CODEGRAPH_HOME/neo4j.env) for Neo4j.";
+  "Graph store disabled (CODEGRAPH_BACKEND=none): unset it or set CODEGRAPH_BACKEND=ladybug to enable the graph tools.";
 
 /** Brings the graph up to date, then runs `fn` against the configured store (reused across calls). */
 async function withGraph<T>(
@@ -141,7 +159,7 @@ async function withGraph<T>(
   fn: (g: GraphStore, repo: string) => Promise<T>,
 ): Promise<T> {
   if (!config.store) throw new Error(NO_STORE_MESSAGE);
-  await ensureFresh(config, {}, deps.sync);
+  await ensureFresh(config, {}, syncDeps(deps));
   return fn(await deps.store(config.store), config.repoId);
 }
 
@@ -164,10 +182,30 @@ export async function callTool(
   toolArgs: unknown,
   deps: ServerDeps = defaultServerDeps,
 ): Promise<ToolResult> {
+  const t0 = Date.now();
+  const meta: ToolMeta = {};
+  logEvent(deps.logger, "debug", "tool.call", { tool: name });
+  const result = await runTool(config, name, toolArgs, deps, meta);
+  logEvent(deps.logger, "info", "tool.result", {
+    tool: name,
+    ok: result.isError !== true,
+    ms: Date.now() - t0,
+    ...meta,
+  });
+  return result;
+}
+
+async function runTool(
+  config: Config,
+  name: string,
+  toolArgs: unknown,
+  deps: ServerDeps,
+  meta: ToolMeta,
+): Promise<ToolResult> {
   try {
     switch (name) {
       case "index": {
-        if (config.store) return text(syncSummary(await ensureFresh(config, { force: true }, deps.sync)));
+        if (config.store) return text(syncSummary(await ensureFresh(config, { force: true }, syncDeps(deps))));
         const { stdout, stderr } = await runIndexer(config, indexPathFor(config));
         return text(`Indexed.\nstdout: ${stdout}\nstderr: ${stderr}`);
       }
@@ -205,7 +243,15 @@ export async function callTool(
 
       case "cypher_read": {
         const a = parse(CypherArgsSchema, name, toolArgs);
-        return json(await withGraph(config, deps, (g, repo) => cypherRead(g, repo, a.query, a.params ?? {})));
+        Object.assign(meta, hashQuery(a.query));
+        const rows = await withGraph(config, deps, (g, repo) => cypherRead(g, repo, a.query, a.params ?? {}));
+        Object.assign(meta, { guard: "accepted", rows: rows.length, truncated: rows.length >= CYPHER_MAX_ROWS });
+        return json(rows);
+      }
+
+      case "diff_vs_base": {
+        const a = parse(DiffArgsSchema, name, toolArgs);
+        return json(await diffVsBase(config, a, deps));
       }
 
       case "list_file_entities": {
@@ -226,9 +272,23 @@ export async function callTool(
         return text(`Unknown tool: ${name}`, true);
     }
   } catch (error) {
-    if (error instanceof NotFoundError || error instanceof QueryError || error instanceof UnsafeQueryError) {
+    // A cypher_read error can echo the query (guard, parser): log its class and the query hash only.
+    // Domain errors (not found, query, base) carry safe messages. Any other error (store, unknown) may embed
+    // paths or data, so only its class is logged.
+    const domain = error instanceof NotFoundError || error instanceof QueryError || error instanceof BaseError;
+    const errorClass = Object(error).constructor.name;
+    const detail: LogFields =
+      name === "cypher_read" ? { errorClass, hash: meta.hash } : domain ? errorFields(error) : { errorClass };
+    if (error instanceof UnsafeQueryError) {
+      meta.guard = "rejected";
+      logEvent(deps.logger, "warn", "guard.reject", { tool: name, ...detail });
       return text(error.message, true);
     }
+    if (domain) {
+      logEvent(deps.logger, "warn", "error", { tool: name, ...detail });
+      return text(error.message, true);
+    }
+    logEvent(deps.logger, "error", "error", { tool: name, ...detail });
     const msg = error instanceof Error ? error.message : String(error);
     return text(`Error: ${msg}`, true);
   }

@@ -20,7 +20,8 @@
 
 import os from "node:os";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { main } from "./cli.ts";
+import { type ShutdownReason, main } from "./cli.ts";
+import { createFileLogger } from "./logger.ts";
 
 main(process.argv.slice(2), {
   env: process.env,
@@ -28,6 +29,19 @@ main(process.argv.slice(2), {
   homedir: os.homedir(),
   log: (line) => console.error(line),
   connect: (server) => server.connect(new StdioServerTransport()),
+  createLogger: (config) => createFileLogger({ dir: config.logDir, level: config.logLevel, repo: config.repoId }),
+  onShutdown: (handler) => {
+    const exitAfter = (reason: ShutdownReason, code: number) => () => {
+      handler(reason).then(
+        () => process.exit(code),
+        () => process.exit(code),
+      );
+    };
+    process.stdin.once("end", exitAfter("stdin", 0));
+    process.stdin.once("close", exitAfter("stdin", 0));
+    process.once("SIGINT", exitAfter("SIGINT", 130));
+    process.once("SIGTERM", exitAfter("SIGTERM", 143));
+  },
 }).then((code) => {
   if (code !== null) process.exit(code);
 });
