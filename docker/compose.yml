@@ -1,0 +1,26 @@
+# Neo4j dedicated to codegraph. Bound to localhost only; ports follow PORTS.md (+20 Neo4j slot).
+# Usage: cp docker/.env.example docker/.env  (set NEO4J_PASSWORD)  &&  docker compose -f docker/compose.yml up -d
+name: codegraph
+services:
+  neo4j:
+    image: neo4j:5.26-community
+    container_name: codegraph-neo4j
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CODEGRAPH_NEO4J_HTTP_PORT:-7494}:7474"
+      - "127.0.0.1:${CODEGRAPH_NEO4J_BOLT_PORT:-7707}:7687"
+    environment:
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in docker/.env}"
+      NEO4J_server_memory_heap_max__size: 2G
+      NEO4J_server_memory_pagecache_size: 1G
+      NEO4J_db_transaction_timeout: 30s
+      NEO4J_dbms_usage__report_enabled: "false"
+    volumes:
+      - codegraph_neo4j_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#neo4j/}\" 'RETURN 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+volumes:
+  codegraph_neo4j_data:

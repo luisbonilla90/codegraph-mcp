@@ -85,14 +85,18 @@ describe("MCP protocol surface", () => {
   test("server identity and capabilities", async (t) => {
     const { client } = await setup(t);
     assert.deepEqual(client.getServerVersion(), { name: SERVER_NAME, version: SERVER_VERSION });
-    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.2.0-hardened" });
+    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.3.0-hardened" });
     assert.deepEqual(client.getServerCapabilities(), { tools: {} });
   });
 
-  test("tool list is exactly the three tools with their schemas", async (t) => {
+  test("graph tools follow the original three, which keep their exact schemas", async (t) => {
     const { client } = await setup(t);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools, [
+    assert.deepEqual(
+      tools.slice(3).map((tool) => tool.name),
+      ["find_entity", "impact", "dependencies", "estimate_change", "tests_for", "cypher_read"],
+    );
+    assert.deepEqual(tools.slice(0, 3), [
       {
         name: "index",
         description: "Indexes the codebase to create a graph of entities and relationships.",
@@ -208,7 +212,10 @@ describe("tools", () => {
   test("list_entity_relationships: exact output, all same-named entities", async (t) => {
     const { text } = await setup(t);
     await text("index");
-    assert.deepEqual(await text("list_entity_relationships", { path: "src/app.py", name: "run" }), ok(RUN_RELATIONSHIPS));
+    assert.deepEqual(
+      await text("list_entity_relationships", { path: "src/app.py", name: "run" }),
+      ok(RUN_RELATIONSHIPS),
+    );
     assert.deepEqual(
       await text("list_entity_relationships", { path: "src/app.py", name: "Base" }),
       ok([
@@ -277,7 +284,10 @@ describe("tools", () => {
     const r = (await client.callTool({ name: "index", arguments: {} })) as CallResult;
     assert.equal(r.isError, true);
     assert.match(r.content[0].text, /^Error: graph binary SHA-256 mismatch\./);
-    assert.deepEqual(await text("list_file_entities", { path: "src/app.py" }), err("Error: Index not found. Run the `index` tool first."));
+    assert.deepEqual(
+      await text("list_file_entities", { path: "src/app.py" }),
+      err("Error: Index not found. Run the `index` tool first."),
+    );
   });
 
   test("re-index reflects added, changed and deleted files (no stale cache)", async (t) => {

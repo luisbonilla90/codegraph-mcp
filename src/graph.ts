@@ -6,6 +6,7 @@ export type GraphNode = {
   name?: string;
   type?: string;
   file_id?: string;
+  parent_id?: string;
   path?: string;
   data?: { children?: string[]; start?: number; end?: number; [key: string]: unknown };
 };

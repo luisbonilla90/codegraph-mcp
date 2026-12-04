@@ -54,7 +54,13 @@ export function installFakeBinary(homeDir: string, behavior: Behavior = {}): Fak
 }
 
 export function envFor(homeDir: string, fake: FakeBinary, extra: Record<string, string> = {}): Record<string, string> {
-  return { CODEGRAPH_HOME: homeDir, CODEGRAPH_BINARY: fake.binaryPath, CODEGRAPH_BINARY_SHA256: fake.sha256, ...extra };
+  return {
+    CODEGRAPH_HOME: homeDir,
+    CODEGRAPH_BINARY: fake.binaryPath,
+    CODEGRAPH_BINARY_SHA256: fake.sha256,
+    CODEGRAPH_INDEXER: "binary",
+    ...extra,
+  };
 }
 
 export function configFor(
