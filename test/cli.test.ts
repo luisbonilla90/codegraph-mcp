@@ -223,7 +223,7 @@ describe("main: builtin indexer", () => {
     assert.equal(await main(["--sync", repo], d), 0);
     assert.match(
       logs[0],
-      /^Indexed .* as "repo" in \d+ms: files=1 entities=4; no graph store configured \(JSON only\)$/,
+      /^Indexed .* as "repo" in \d+ms: files=2 entities=9; no graph store configured \(JSON only\)$/,
     );
     assert.ok(existsSync(indexPathFor(resolveConfig(repo, env, process.platform, os.homedir()))));
   });

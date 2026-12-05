@@ -7,7 +7,7 @@ import type { Config } from "./config.ts";
 import { writeFileAtomic } from "./fsutil.ts";
 import { buildFilteredView } from "./mirror.ts";
 import { sandboxProfile } from "./sandbox.ts";
-import { buildIndex } from "./ts-indexer.ts";
+import { buildIndexAsync } from "./ts-indexer.ts";
 
 export type IndexerResult = { stdout: string; stderr: string };
 
@@ -83,7 +83,7 @@ export async function runIndexer(config: Config, output: string): Promise<Indexe
 /** In-process TypeScript-compiler indexer: no binary, no subprocess, no network. */
 async function runBuiltinIndexer(config: Config, output: string): Promise<IndexerResult> {
   mkdirSync(config.indexDir, { recursive: true, mode: 0o700 });
-  const graph = buildIndex(config.directory, config.repoId);
+  const graph = await buildIndexAsync(config.directory, config.repoId);
   writeFileAtomic(output, JSON.stringify(graph));
   const s = graph.stats;
   const links = Object.entries(s.links)

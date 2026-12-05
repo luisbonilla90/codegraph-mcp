@@ -9,7 +9,7 @@ import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { type ProjectionStats, buildProjection, projectionStats } from "./projection.ts";
 import type { GraphStore } from "./store.ts";
 import { openStore, storeKey } from "./stores.ts";
-import { GENERATOR, buildIndex } from "./ts-indexer.ts";
+import { GENERATOR, buildIndexAsync } from "./ts-indexer.ts";
 import { walkSources } from "./walk.ts";
 
 // Keeps the JSON index and its graph-store projection in step with the working tree. Before a
@@ -155,7 +155,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
       const tBuild = deps.now();
       let graph: Graph & { stats?: { entities?: number; files?: number } };
       if (config.indexer === "builtin") {
-        graph = buildIndex(config.directory, config.repoId);
+        graph = await buildIndexAsync(config.directory, config.repoId);
         writeFileAtomic(indexPath, JSON.stringify(graph));
       } else {
         await runIndexer(config, indexPath);
