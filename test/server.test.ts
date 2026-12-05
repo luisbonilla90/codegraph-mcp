@@ -7,6 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { type Config, indexPathFor } from "../src/config.ts";
 import { SERVER_NAME, SERVER_VERSION, callTool, createServer } from "../src/server.ts";
 import { closeStores } from "../src/stores.ts";
+import { resetFreshness } from "../src/sync.ts";
 import { type Behavior, configFor, installFakeBinary, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
@@ -157,11 +158,36 @@ describe("MCP protocol surface", () => {
 });
 
 describe("tools", () => {
-  test("queries before indexing", async (t) => {
+  test("queries before indexing index first instead of failing", async (t) => {
     const { text } = await setup(t);
-    const message = err("Error: Index not found. Run the `index` tool first.");
-    assert.deepEqual(await text("list_file_entities", { path: "src/app.py" }), message);
-    assert.deepEqual(await text("list_entity_relationships", { path: "src/app.py", name: "run" }), message);
+    assert.deepEqual(await text("list_file_entities", { path: "src/app.py" }), ok(APP_ENTITIES));
+    resetFreshness();
+    assert.deepEqual(
+      await text("list_entity_relationships", { path: "src/app.py", name: "run" }),
+      ok(RUN_RELATIONSHIPS),
+    );
+  });
+
+  test("queries see a modified source without calling index", async (t) => {
+    const { text, repo } = await setup(t);
+    assert.equal((await text("list_file_entities", { path: "src/util.js" })).isError, false);
+    writeFiles(repo, { "src/util.js": "function only() {}\n" });
+    resetFreshness();
+    assert.deepEqual(
+      await text("list_file_entities", { path: "src/util.js" }),
+      ok([{ name: "only", type: "Function", start: 0, end: 0 }]),
+    );
+    writeFiles(repo, { "src/util.js": "function again() {}\nfunction more() {}\n" });
+    resetFreshness();
+    const rels = await text("list_entity_relationships", { path: "src/util.js", name: "more" });
+    assert.deepEqual(rels, ok([]));
+    assert.deepEqual(
+      await text("list_file_entities", { path: "src/util.js" }),
+      ok([
+        { name: "again", type: "Function", start: 0, end: 0 },
+        { name: "more", type: "Function", start: 1, end: 1 },
+      ]),
+    );
   });
 
   test("index reports the binary's stdout and stderr", async (t) => {
@@ -288,6 +314,7 @@ describe("tools", () => {
   test("index failure is reported as a tool error and keeps the previous index", async (t) => {
     const { text, fake } = await setup(t);
     await text("index");
+    await text("list_file_entities", { path: "src/app.py" });
     fake.setBehavior({ mode: "fail" });
     const r = await text("index");
     assert.equal(r.isError, true);
@@ -296,16 +323,18 @@ describe("tools", () => {
   });
 
   test("tampered binary is refused at index time", async (t) => {
-    const { text, config } = await setup(t);
-    const tampered = { ...config, expectedSha256: "0".repeat(64) };
-    const client = await connect(t, tampered);
+    const { config } = await setup(t);
+    const client = await connect(t, { ...config, expectedSha256: "0".repeat(64) });
+    const tampered = client;
     const r = (await client.callTool({ name: "index", arguments: {} })) as CallResult;
     assert.equal(r.isError, true);
     assert.match(r.content[0].text, /^Error: graph binary SHA-256 mismatch\./);
-    assert.deepEqual(
-      await text("list_file_entities", { path: "src/app.py" }),
-      err("Error: Index not found. Run the `index` tool first."),
-    );
+    const q = (await tampered.callTool({
+      name: "list_file_entities",
+      arguments: { path: "src/app.py" },
+    })) as CallResult;
+    assert.equal(q.isError, true);
+    assert.match(q.content[0].text, /^Error: graph binary SHA-256 mismatch\./);
   });
 
   test("re-index reflects added, changed and deleted files (no stale cache)", async (t) => {
@@ -313,7 +342,6 @@ describe("tools", () => {
     await text("index");
     writeFiles(repo, { "src/new.py": "def fresh(): pass\n", "src/util.js": "function only() {}\n" });
     rmSync(join(repo, "lib.rs"));
-    assert.deepEqual(await text("list_file_entities", { path: "src/new.py" }), err("File not found: src/new.py"));
     await text("index");
     assert.deepEqual(
       await text("list_file_entities", { path: "src/new.py" }),

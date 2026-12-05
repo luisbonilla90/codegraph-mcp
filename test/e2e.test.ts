@@ -77,8 +77,8 @@ describe("stdio server (dist/index.js)", () => {
     const call = async (name: string, args: Record<string, unknown> = {}) =>
       (await client.callTool({ name, arguments: args })) as CallResult;
 
-    assert.deepEqual(await call("list_file_entities", { path: "src/app.py" }), {
-      content: [{ type: "text", text: "Error: Index not found. Run the `index` tool first." }],
+    assert.deepEqual(await call("list_file_entities", { path: "nope.py" }), {
+      content: [{ type: "text", text: "File not found: nope.py" }],
       isError: true,
     });
     const config = resolveConfig(repo, env, process.platform, env.HOME);

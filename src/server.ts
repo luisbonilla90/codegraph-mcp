@@ -255,17 +255,15 @@ async function runTool(
       }
 
       case "list_file_entities": {
-        const parsed = ListFileEntitiesArgsSchema.safeParse(toolArgs);
-        if (!parsed.success) throw new Error(`Invalid arguments for list_file_entities: ${parsed.error}`);
-        const graph = loadGraph(indexPathFor(config));
-        return text(JSON.stringify(listFileEntities(graph, parsed.data.path), null, 2));
+        const a = parse(ListFileEntitiesArgsSchema, name, toolArgs);
+        await ensureFresh(config, {}, syncDeps(deps));
+        return text(JSON.stringify(listFileEntities(loadGraph(indexPathFor(config)), a.path), null, 2));
       }
 
       case "list_entity_relationships": {
-        const parsed = ListEntityRelationshipsArgsSchema.safeParse(toolArgs);
-        if (!parsed.success) throw new Error(`Invalid arguments for list_entity_relationships: ${parsed.error}`);
-        const graph = loadGraph(indexPathFor(config));
-        return text(JSON.stringify(listEntityRelationships(graph, parsed.data.path, parsed.data.name), null, 2));
+        const a = parse(ListEntityRelationshipsArgsSchema, name, toolArgs);
+        await ensureFresh(config, {}, syncDeps(deps));
+        return text(JSON.stringify(listEntityRelationships(loadGraph(indexPathFor(config)), a.path, a.name), null, 2));
       }
 
       default:
