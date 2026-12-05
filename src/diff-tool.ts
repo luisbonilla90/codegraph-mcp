@@ -65,7 +65,8 @@ export async function diffVsBase(
     // Changed test files are targets themselves (impact never counts a target's own file) and certain:
     // always included, even when the targets are capped.
     const testFiles = new Set<string>();
-    for (const n of head.nodes) if (n.type === "File" && n.data?.isTest === true) testFiles.add(n.name as string);
+    for (const n of head.nodes)
+      if (n.type === "File" && (n.data?.testEntry ?? n.data?.isTest) === true) testFiles.add(n.name as string);
     const changedTests = changed.filter((p) => testFiles.has(p));
     const targets = changed.slice(0, MAX_TEST_TARGETS).map((path) => ({ path }));
     if (targets.length > 0) {

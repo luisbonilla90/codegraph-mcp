@@ -19,6 +19,8 @@ storeContract({
   skip: false,
   storeConfig: (base) => ({ kind: "ladybug", dir: join(base, "ladybug") }),
   filesQuery: "MATCH (f:CodeNode) WHERE f.repo = $repo AND f.kind = 'File' RETURN f.file AS file ORDER BY file LIMIT 2",
+  testFlagsQuery:
+    "MATCH (f:CodeNode) WHERE f.repo = $repo AND f.kind = 'File' AND f.isTest = true RETURN f.file AS file, f.testEntry AS entry ORDER BY file",
   dropRepo: async (g, repo) => {
     rmSync((g as LadybugStore).fileFor(repo), { force: true });
   },

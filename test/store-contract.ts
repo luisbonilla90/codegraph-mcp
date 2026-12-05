@@ -22,6 +22,8 @@ export type Backend = {
   storeConfig: (base: string) => StoreConfig;
   /** Query listing the repo's files, in the backend's dialect, ordered, limit 2. */
   filesQuery: string;
+  /** Query returning {file, entry} for every test file (isTest), ordered by file. */
+  testFlagsQuery: string;
   /** Makes the store forget the repo (simulates a wiped database). */
   dropRepo: (store: GraphStore, repo: string) => Promise<void>;
   /** Removes everything the run stored for `repo`. */
@@ -116,6 +118,28 @@ export function storeContract(b: Backend): void {
       const util = await impact(g, repoId, [{ path: "src/core/util.ts", name: "util" }], 3);
       assert.deepEqual(util.summary.modules, ["src/api", "src/web"]);
       assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), ["test/handler.test.ts"]);
+    });
+
+    test("test lists hold runnable entries: a helper expands to the entries importing it", async () => {
+      const files = {
+        "test/helpers.ts": 'import { util } from "../src/core/util";\nexport const h = () => util(1);\n',
+        "test/uses-helper.test.ts": 'import { h } from "./helpers";\nh();\n',
+      };
+      writeFiles(config.directory, files);
+      resetFreshness();
+      await ensureFresh(config);
+      const flags = await cypherRead(g, repoId, b.testFlagsQuery);
+      assert.deepEqual(flags, [
+        { file: "test/handler.test.ts", entry: true },
+        { file: "test/helpers.ts", entry: false },
+        { file: "test/uses-helper.test.ts", entry: true },
+      ]);
+      const expected = ["test/handler.test.ts", "test/uses-helper.test.ts"];
+      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), expected);
+      assert.deepEqual(await testsFor(g, repoId, [{ path: "test/helpers.ts" }]), ["test/uses-helper.test.ts"]);
+      for (const f of Object.keys(files)) rmSync(join(config.directory, f));
+      resetFreshness();
+      await ensureFresh(config);
     });
 
     test("dependencies list callees, imported files and packages", async () => {

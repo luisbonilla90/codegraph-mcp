@@ -11,7 +11,7 @@ import { type Skipped, type SourceFile, walkSources } from "./walk.ts";
 // `super` resolve to the right declaration) and emits the same {path, nodes, links}
 // shape the MCP tools already read, without any source code.
 
-export const GENERATOR = "codegraph-builtin/1";
+export const GENERATOR = "codegraph-builtin/2";
 
 export type EntityKind = "Function" | "Method" | "Class" | "Interface" | "Type" | "Enum" | "Namespace";
 export type LinkKind = "Call" | "Reference" | "Inheritance" | "Implementation" | "Override" | "Import";
@@ -42,6 +42,16 @@ export function stableId(...parts: string[]): string {
 
 export function isTestPath(rel: string): boolean {
   return TEST_FILE.test(rel);
+}
+
+const TEST_ENTRY_JS = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/i;
+
+/**
+ * Per-language rule: is `rel` a runnable test file (as opposed to a helper or fixture under test/)?
+ * Other languages add their own rule here.
+ */
+export function isTestEntry(rel: string): boolean {
+  return TEST_ENTRY_JS.test(rel);
 }
 
 /** Bare specifier → package name ("@scope/pkg/x" → "@scope/pkg", "node:fs" → "node:fs"). */
@@ -472,6 +482,8 @@ export function buildIndexFrom(root: string, repoId: string, input: IndexInput):
 
   type FileCtx = { file: SourceFile; sf: ts.SourceFile; id: string; external: Set<string> };
   const fileCtxs: FileCtx[] = [];
+  // Fallback: a repo without any conventional entry file (mocha, node --test on test/foo.js) runs all its test files.
+  const hasEntries = files.some((f) => isTestEntry(f.rel));
   for (const file of files) {
     const sf = program.getSourceFile(file.abs);
     if (!sf) continue;
@@ -489,6 +501,7 @@ export function buildIndexFrom(root: string, repoId: string, input: IndexInput):
         sha: createHash("sha256").update(sf.text).digest("hex").slice(0, 16),
         loc: sf.getLineAndCharacterOfPosition(sf.end).line + 1,
         isTest: isTestPath(file.rel),
+        testEntry: hasEntries ? isTestEntry(file.rel) : isTestPath(file.rel),
       },
     });
     addChild(parentId, id);

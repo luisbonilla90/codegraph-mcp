@@ -92,15 +92,39 @@ async function bfs(
   return { reached, truncated };
 }
 
+const TEST_EXPAND_DEPTH = 3;
+
+/** Only runnable tests: a reached helper/fixture (isTest, not an entry) becomes the entries that import it. */
+async function testEntries(g: GraphReader, repo: string, reached: Map<string, boolean>): Promise<Set<string>> {
+  const out = new Set<string>();
+  const helpers: string[] = [];
+  for (const [file, entry] of reached) entry ? out.add(file) : helpers.push(file);
+  const seen = new Set(helpers);
+  let frontier = helpers;
+  for (let d = 1; d <= TEST_EXPAND_DEPTH && frontier.length > 0; d++) {
+    const next: string[] = [];
+    for (const r of await g.importersOf(repo, frontier, MAX_VISITED)) {
+      if (!r.isTest) continue;
+      if (r.testEntry) out.add(r.file);
+      else if (!seen.has(r.file)) {
+        seen.add(r.file);
+        next.push(r.file);
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
 /** Files that import any of `files`, transitively up to `depth`. */
 async function importers(
   g: GraphReader,
   repo: string,
   files: string[],
   depth: number,
-): Promise<{ file: string; distance: number; isTest: boolean }[]> {
+): Promise<{ file: string; distance: number; isTest: boolean; testEntry: boolean }[]> {
   const seen = new Set(files);
-  const out: { file: string; distance: number; isTest: boolean }[] = [];
+  const out: { file: string; distance: number; isTest: boolean; testEntry: boolean }[] = [];
   let frontier = files;
   for (let d = 1; d <= depth && frontier.length > 0; d++) {
     const rows = await g.importersOf(repo, frontier, MAX_VISITED);
@@ -156,9 +180,10 @@ export async function impact(g: GraphReader, repo: string, targets: Target[], de
   const imp = await importers(g, repo, targetFiles, 1);
   const dependents = reached.filter((r) => !targetFiles.includes(r.file) || r.kind !== "File");
   const fileSet = new Set(dependents.map((r) => r.file).filter((f) => !targetFiles.includes(f)));
-  const tests = new Set<string>();
-  for (const r of dependents) if (r.isTest) tests.add(r.file);
-  for (const i of imp) if (i.isTest) tests.add(i.file);
+  const reachedTests = new Map<string, boolean>();
+  for (const r of dependents) if (r.isTest) reachedTests.set(r.file, Boolean(r.testEntry));
+  for (const i of imp) if (i.isTest) reachedTests.set(i.file, i.testEntry);
+  const tests = await testEntries(g, repo, reachedTests);
   // Tests are reported separately; they do not make a change "cross-module".
   const modules = [
     ...new Set(

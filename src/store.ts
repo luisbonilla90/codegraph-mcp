@@ -20,6 +20,8 @@ export type EntityRow = {
   fanIn?: number;
   fanOut?: number;
   isTest?: boolean;
+  /** Runnable test file (isTest and not a helper/fixture); see isTestEntry. */
+  testEntry?: boolean;
   module?: string;
 };
 
@@ -53,8 +55,12 @@ export interface GraphReader {
    * `maxRows` (callers treat a full page as truncated).
    */
   neighbors(repo: string, ids: string[], direction: Direction, maxRows: number): Promise<Neighbor[]>;
-  /** Files importing any of `files` (one hop), with their test flag. */
-  importersOf(repo: string, files: string[], maxRows: number): Promise<{ file: string; isTest: boolean }[]>;
+  /** Files importing any of `files` (one hop), with their test flags. */
+  importersOf(
+    repo: string,
+    files: string[],
+    maxRows: number,
+  ): Promise<{ file: string; isTest: boolean; testEntry: boolean }[]>;
   /** Files imported by `files`, sorted. */
   importsOf(repo: string, files: string[]): Promise<string[]>;
   /** External packages imported by `files`, sorted. */
