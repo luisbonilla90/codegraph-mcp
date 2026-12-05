@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { resolveConfig } from "../src/config.ts";
 import type { GraphNode } from "../src/graph.ts";
 import { initPython, isPythonPath, pyCyclomatic } from "../src/py-indexer.ts";
 import { PYTHON_WASM, RUNTIME_WASM, pythonParser } from "../src/py-indexer/grammar.ts";
+import { createServer } from "../src/server.ts";
+import { closeStores } from "../src/stores.ts";
 import { type BuiltinGraph, buildIndex, buildIndexAsync, buildIndexFrom, prepareIndex } from "../src/ts-indexer.ts";
 import { walkSources } from "../src/walk.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
@@ -29,6 +36,27 @@ const importsOf = (g: BuiltinGraph, rel: string): string[] => {
     .map((l) => g.nodes.find((n) => n.id === l.target_id)?.name as string)
     .sort();
 };
+
+/** `Call src -> dst@line` (+`!` for new), with `file:qname` labels; Inheritance/Override likewise. */
+const edges = (g: BuiltinGraph, type: string): string[] => {
+  const label = (id: string) => {
+    const n = g.nodes.find((x) => x.id === id);
+    if (n?.type === "File") return n.name;
+    const file = g.nodes.find((x) => x.id === n?.file_id)?.name;
+    return `${file}:${n?.data?.qname}`;
+  };
+  return g.links
+    .filter((l) => l.type === type)
+    .map((l) => {
+      const d = l.data as { line?: number; new?: boolean };
+      return `${label(l.source_id)} -> ${label(l.target_id)}${d.line === undefined ? "" : `@${d.line}`}${d.new ? "!" : ""}`;
+    })
+    .sort();
+};
+const callData = (g: BuiltinGraph, line: number) =>
+  g.links.find((l) => l.type === "Call" && (l.data as { line?: number }).line === line)?.data as
+    | { count: number }
+    | undefined;
 const external = (g: BuiltinGraph, rel: string) => g.nodes.find((n) => n.name === rel)?.data?.external;
 
 describe("grammar", () => {
@@ -303,6 +331,309 @@ describe("python imports", () => {
   });
 });
 
+describe("python calls", () => {
+  test("f(): local scope, module scope, last definition wins, nested def", async (t) => {
+    const g = await index(t, {
+      "m.py": [
+        "def a(): pass", // 0
+        "def a(): pass", // 1 (wins)
+        "def b():", // 2
+        "    def a(): pass", // 3 (local shadows)
+        "    def inner(): pass", // 4
+        "    a()", // 5
+        "    inner()", // 6
+        "def c():", // 7
+        "    a()", // 8
+        "a()", // 9 module level
+        "if __name__ == '__main__':", // 10
+        "    c()", // 11
+      ].join("\n"),
+    });
+    const calls = edges(g, "Call");
+    assert.deepEqual(calls, [
+      "m.py -> m.py:a@9",
+      "m.py -> m.py:c@11",
+      "m.py:b -> m.py:b.a@5",
+      "m.py:b -> m.py:b.inner@6",
+      "m.py:c -> m.py:a@8",
+    ]);
+    // last definition wins: ordinal 1
+    const winner = g.links.find((l) => l.type === "Call" && (l.data as { line?: number }).line === 8)?.target_id;
+    assert.equal(g.nodes.filter((n) => n.data?.qname === "a")[1].id, winner);
+    assert.equal(g.nodes.find((n) => n.data?.qname === "c")?.data?.fanOut, 1);
+    assert.equal(g.nodes.filter((n) => n.data?.qname === "a")[1].data?.fanIn, 2);
+  });
+
+  test("f(): from-import (repo, aliased, relative, submodule) and negatives", async (t) => {
+    const g = await index(t, {
+      "pkg/__init__.py": "from .impl import helper\n",
+      "pkg/impl.py": "def helper(): pass\nclass K: pass\n",
+      "pkg/sub.py": "def go(): pass\n",
+      "app.py": [
+        "from pkg.impl import helper as h, K, missing", // 0
+        "from pkg import sub, helper", // 1
+        "import os", // 2
+        "from os import path", // 3
+        "from pkg.impl import *", // 4
+        "def run(cb, *args, d=1, e: int = 2, **kw):", // 5
+        "    h()", // 6
+        "    K()", // 7
+        "    missing()", // 8 not defined in impl: unresolved
+        "    helper()", // 9 re-export through __init__: unresolved (no chasing)
+        "    sub()", // 10 module is not callable: unresolved
+        "    path()", // 11 external
+        "    cb()", // 12 parameter: unresolved
+        "    args()", // 13
+        "    kw()", // 14
+        "    d()", // 15
+        "    e()", // 16
+        "    print()", // 17 builtin: external
+        "    helper2()", // 18 unbound: external
+        "    f()()", // 19 call on a call
+      ].join("\n"),
+    });
+    assert.deepEqual(edges(g, "Call"), ["app.py:run -> pkg/impl.py:K@7!", "app.py:run -> pkg/impl.py:helper@6"]);
+    // path, print, helper2 and the inner f (unbound) are external; the rest are unresolved
+    assert.equal(g.stats.externalCalls, 4);
+    assert.equal(g.stats.unresolvedCalls, 9);
+  });
+
+  test("mod.f(): repo module, alias, dotted, package; external and unknown receivers", async (t) => {
+    const g = await index(t, {
+      "lib/__init__.py": "def init(): pass\n",
+      "lib/util.py": "def u(): pass\nclass C: pass\n",
+      "app.py": [
+        "import lib", // 0
+        "import lib.util", // 1
+        "import lib.util as lu", // 2
+        "import os.path", // 3
+        "import requests as rq", // 4
+        "from lib import util", // 5
+        "def run(x):", // 6
+        "    lib.init()", // 7
+        "    lib.util.u()", // 8 dotted key
+        "    lu.u()", // 9
+        "    lu.C()", // 10 class -> new
+        "    util.u()", // 11
+        "    lu.nope()", // 12 unresolved
+        "    lib.util.nope()", // 13 unresolved
+        "    lib.deep.u()", // 14 receiver does not match a bound module
+        "    os.path.join()", // 15 external
+        "    rq.get()", // 16 external
+        "    x.m()", // 17 unknown receiver
+        "    self.a.m()", // 18 outside a class
+        "    run().z()", // 19 call receiver
+        "    ''.join()", // 20 literal receiver
+      ].join("\n"),
+    });
+    assert.deepEqual(edges(g, "Call"), [
+      "app.py:run -> app.py:run@19",
+      "app.py:run -> lib/__init__.py:init@7",
+      "app.py:run -> lib/util.py:C@10!",
+      "app.py:run -> lib/util.py:u@8", // also lines 9 and 11: same pair, one link with count 3
+    ]);
+    assert.equal(callData(g, 8)?.count, 3);
+    assert.equal(g.stats.externalCalls, 2);
+    // nope x2, deep.u, x.m, self.a.m, run().z, ''.join, run() itself resolves to a Call (line 19)
+    assert.equal(g.stats.unresolvedCalls, 7);
+  });
+
+  test("self.m() and cls.m(): class, bases depth-first left to right, nested function, negatives", async (t) => {
+    const g = await index(t, {
+      "base.py": [
+        "class Root:", // 0
+        "    def r(self): pass", // 1
+        "    def shared(self): pass", // 2
+        "class Left(Root):", // 3
+        "    def l(self): pass", // 4
+        "    def shared(self): pass", // 5
+        "class Right:", // 6
+        "    def shared(self): pass", // 7
+        "    def only_right(self): pass", // 8
+      ].join("\n"),
+      "app.py": [
+        "from base import Left, Right",
+        "class Kid(Left, Right):",
+        "    def own(self): pass",
+        "    def own(self): pass",
+        "    @classmethod",
+        "    def make(cls):",
+        "        cls.own()",
+        "        cls.r()",
+        "    def go(self):",
+        "        self.own()",
+        "        self.l()",
+        "        self.shared()",
+        "        self.only_right()",
+        "        self.nope()",
+        "        self.attr.m()",
+        "        def later():",
+        "            self.l()",
+        "        later()",
+        "def free(self):",
+        "    self.own()",
+      ].join("\n"),
+    });
+    assert.deepEqual(
+      edges(g, "Call"),
+      [
+        "app.py:Kid.go -> app.py:Kid.go.later@17",
+        "app.py:Kid.go -> app.py:Kid.own@9",
+        "app.py:Kid.go -> base.py:Left.l@10",
+        "app.py:Kid.go -> base.py:Left.shared@11",
+        "app.py:Kid.go -> base.py:Right.only_right@12",
+        "app.py:Kid.go.later -> base.py:Left.l@16",
+        "app.py:Kid.make -> app.py:Kid.own@6",
+        "app.py:Kid.make -> base.py:Root.r@7",
+      ].sort(),
+    );
+    assert.equal(g.stats.unresolvedCalls, 3); // nope, attr.m, free's self.own
+    const own = g.nodes.filter((n) => n.data?.qname === "Kid.own");
+    assert.equal(own.length, 2);
+    assert.ok(g.links.some((l) => l.type === "Call" && l.target_id === own[1].id));
+    assert.ok(!g.links.some((l) => l.type === "Call" && l.target_id === own[0].id));
+  });
+
+  test("super().m(): starts at the bases; negatives", async (t) => {
+    const g = await index(t, {
+      "m.py": [
+        "class A:", // 0
+        "    def f(self): pass", // 1
+        "class B(A):", // 2
+        "    def f(self):", // 3
+        "        super().f()", // 4
+        "        super().nope()", // 5
+        "        super(B, self).f()", // 6
+        "class C:", // 7
+        "    def f(self):", // 8
+        "        super().f()", // 9 no bases
+        "def free():", // 10
+        "    super().f()", // 11 outside a class
+      ].join("\n"),
+    });
+    assert.deepEqual(edges(g, "Call"), ["m.py:B.f -> m.py:A.f@4"]); // line 6 is the same pair
+    assert.equal(callData(g, 4)?.count, 2);
+    assert.equal(g.stats.unresolvedCalls, 3);
+  });
+
+  test("Clase(): Call to the Class with new; also from a class body and a decorator", async (t) => {
+    const g = await index(t, {
+      "m.py": [
+        "def deco(c): return c", // 0
+        "class A: pass", // 1
+        "@deco", // 2 plain decorator: not a call
+        "class B: pass", // 3
+        "def mk(): return deco", // 4
+        "@mk()", // 5 call in a decorator, from the module
+        "class C:", // 6
+        "    x = A()", // 7 from the class body
+        "    @deco", // 8
+        "    def f(self): return B()", // 9
+      ].join("\n"),
+    });
+    assert.deepEqual(edges(g, "Call"), ["m.py -> m.py:mk@5", "m.py:C -> m.py:A@7!", "m.py:C.f -> m.py:B@9!"]);
+  });
+});
+
+describe("python inheritance and override", () => {
+  test("one Inheritance per base resolved in the repo; keywords, externals and unknown bases give none", async (t) => {
+    const g = await index(t, {
+      "pkg/__init__.py": "",
+      "pkg/base.py":
+        "class Base:\n    def run(self): pass\n    def keep(self): pass\nclass Mixin:\n    def run(self): pass\n",
+      "pkg/other.py": "class Other: pass\n",
+      "app.py": [
+        "import pkg.base as pb", // 0
+        "import abc", // 1
+        "from pkg.base import Base, Mixin", // 2
+        "from pkg import other", // 3
+        "class Kid(Base, pb.Mixin, other.Other, abc.ABC, Unknown, metaclass=Meta):", // 4
+        "    def run(self): pass", // 5
+        "    def fresh(self): pass", // 6
+        "class Loop(Loop): pass", // 7
+        "class Typed(Base[int]): pass", // 8
+        "class Fn(len): pass", // 9
+        "class Mod(other): pass", // 10
+      ].join("\n"),
+    });
+    assert.deepEqual(edges(g, "Inheritance"), [
+      "app.py:Kid -> pkg/base.py:Base",
+      "app.py:Kid -> pkg/base.py:Mixin",
+      "app.py:Kid -> pkg/other.py:Other",
+    ]);
+    assert.deepEqual(edges(g, "Override"), ["app.py:Kid.run -> pkg/base.py:Base.run"]);
+  });
+
+  test("override through transitive bases, cycles and non-method members", async (t) => {
+    const g = await index(t, {
+      "m.py": [
+        "class A:", // 0
+        "    def f(self): pass", // 1
+        "    class Inner: pass", // 2
+        "class B(A): pass", // 3
+        "class C(B):", // 4
+        "    def f(self): pass", // 5
+        "    def Inner(self): pass", // 6 base member is a class, not a method
+        "class X(Y): pass", // 7
+        "class Y(X):", // 8
+        "    def g(self): pass", // 9
+      ].join("\n"),
+    });
+    assert.deepEqual(edges(g, "Override"), ["m.py:C.f -> m.py:A.f"]);
+    assert.deepEqual(edges(g, "Inheritance"), [
+      "m.py:B -> m.py:A",
+      "m.py:C -> m.py:B",
+      "m.py:X -> m.py:Y",
+      "m.py:Y -> m.py:X",
+    ]);
+  });
+
+  test("impact and dependencies over a python repo return the expected files", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeFiles(repo, {
+      "core.py": "def helper(): return 1\n",
+      "svc.py": "from core import helper\ndef serve(): return helper()\n",
+      "api.py": "import svc\ndef handle(): return svc.serve()\n",
+      "lone.py": "def alone(): pass\n",
+    });
+    const config = resolveConfig(
+      repo,
+      {
+        CODEGRAPH_HOME: join(base, "home"),
+        CODEGRAPH_REPO_ID: "py",
+        CODEGRAPH_BACKEND: "ladybug",
+        CODEGRAPH_INDEXER: "builtin",
+      },
+      process.platform,
+      homedir(),
+    );
+    t.after(() => closeStores());
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await createServer(config).connect(serverT);
+    const client = new Client({ name: "t", version: "0" });
+    await client.connect(clientT);
+    t.after(() => client.close());
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = (await client.callTool({ name, arguments: args })) as {
+        content: { text: string }[];
+        isError?: boolean;
+      };
+      assert.equal(r.isError, undefined, r.content[0].text);
+      return r.content[0].text;
+    };
+    await call("index", {});
+    const impact = await call("impact", { path: "core.py", name: "helper" });
+    assert.match(impact, /svc\.py/);
+    assert.match(impact, /api\.py/);
+    assert.doesNotMatch(impact, /lone\.py/);
+    const deps = await call("dependencies", { path: "api.py", name: "handle" });
+    assert.match(deps, /svc\.py/);
+    assert.match(deps, /core\.py/);
+    assert.doesNotMatch(deps, /lone\.py/);
+  });
+});
+
 describe("python syntax errors", () => {
   test("entities outside ERROR nodes survive; one entry per file, fixed message", async (t) => {
     const g = await index(t, {
@@ -372,7 +703,7 @@ describe("mixed repos and determinism", () => {
     assert.deepEqual(importsOf(g, "web/app.ts"), ["web/h.ts"]);
     assert.deepEqual(external(g, "svc/api.py"), ["express"]);
     assert.deepEqual(g.stats.skipped, [{ rel: "types.pyi", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/3");
+    assert.equal(g.generator, "codegraph-builtin/4");
   });
 
   test("two runs give byte-identical JSON; buildIndex works once the grammar is loaded", async (t) => {

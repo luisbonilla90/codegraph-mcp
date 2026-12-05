@@ -3,6 +3,15 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import type { Node } from "web-tree-sitter";
 import { type GraphBuilder, OrdinalCounter, isTestPath, stableId } from "./index-common.ts";
+import {
+  type Binding,
+  type FileFacts,
+  type PyScope,
+  callFact,
+  chainOf,
+  paramNames,
+  resolveFacts,
+} from "./py-indexer/calls.ts";
 import { pythonParser } from "./py-indexer/grammar.ts";
 import type { SourceFile } from "./walk.ts";
 
@@ -16,8 +25,6 @@ export { initPython } from "./py-indexer/grammar.ts";
 export function isPythonPath(rel: string): boolean {
   return rel.endsWith(".py");
 }
-
-type Scope = { kind: "module" | "class" | "function"; id: string; qname: string };
 
 const BRANCHES = new Set([
   "if_statement",
@@ -66,9 +73,18 @@ export type PyReader = (abs: string) => string | undefined;
 
 type PyFile = { file: SourceFile; id: string; tree: ReturnType<ReturnType<typeof pythonParser>["parse"]> };
 
-function discover(builder: GraphBuilder, f: SourceFile, fileId: string, root: Node): void {
+/** Entities, scopes and raw call/heritage facts of one file; `scopes` maps import nodes to their scope. */
+function discover(
+  builder: GraphBuilder,
+  f: SourceFile,
+  fileId: string,
+  root: Node,
+): { facts: FileFacts; scopes: Map<number, PyScope> } {
   const ordinals = new OrdinalCounter();
-  const declare = (node: Node, scope: Scope, startRow: number): void => {
+  const module: PyScope = { kind: "module", id: fileId, qname: "", table: new Map() };
+  const facts: FileFacts = { rel: f.rel, module, classes: [], calls: [] };
+  const scopes = new Map<number, PyScope>();
+  const declare = (node: Node, scope: PyScope, startRow: number): void => {
     const name = node.childForFieldName("name")?.text;
     const body = node.childForFieldName("body");
     if (!name || !body) return;
@@ -88,19 +104,41 @@ function discover(builder: GraphBuilder, f: SourceFile, fileId: string, root: No
       cc: isClass ? undefined : pyCyclomatic(body),
     });
     if (scope.kind === "module" && !name.startsWith("_")) builder.markExported(id, fileId);
-    visit(body, { kind: isClass ? "class" : "function", id, qname });
+    scope.table.set(name, { t: "ent", id, kind });
+    const inner: PyScope = { kind: isClass ? "class" : "function", id, qname, parent: scope, table: new Map() };
+    if (scope.cls) {
+      scope.cls.members.set(name, { id, kind });
+      if (kind === "Method") scope.cls.methods.push({ name, id });
+    }
+    if (isClass) {
+      const bases = (node.childForFieldName("superclasses")?.namedChildren ?? []).flatMap((a) => {
+        const chain = a ? chainOf(a) : undefined;
+        return chain ? [chain] : [];
+      });
+      inner.cls = { id, defScope: scope, bases, members: new Map(), methods: [] };
+      facts.classes.push(inner.cls);
+    } else {
+      for (const p of paramNames(node.childForFieldName("parameters"))) inner.table.set(p, { t: "unres" });
+    }
+    visit(body, inner);
   };
-  const visit = (node: Node, scope: Scope): void => {
+  const visit = (node: Node, scope: PyScope): void => {
     for (const c of node.namedChildren) {
       if (!c || c.type === "ERROR") continue;
       if (c.type === "function_definition" || c.type === "class_definition") declare(c, scope, c.startPosition.row);
       else if (c.type === "decorated_definition") {
+        for (const d of c.namedChildren) if (d?.type === "decorator") visit(d, scope);
         const def = c.childForFieldName("definition");
         if (def) declare(def, scope, c.startPosition.row);
-      } else visit(c, scope);
+      } else {
+        if (c.type === "call") facts.calls.push(callFact(c, scope));
+        else if (c.type === "import_statement" || c.type === "import_from_statement") scopes.set(c.id, scope);
+        visit(c, scope);
+      }
     }
   };
-  visit(root, { kind: "module", id: fileId, qname: "" });
+  visit(root, module);
+  return { facts, scopes };
 }
 
 const dotted = (n: Node): string[] => n.text.split(".").map((s) => s.trim());
@@ -136,33 +174,51 @@ class Resolver {
   }
 }
 
-type ImportNames = { names: string[][]; wildcard: boolean };
+type ImportNames = { names: string[][]; aliases: (string | undefined)[]; wildcard: boolean };
 
 function importedNames(stmt: Node): ImportNames {
-  const names = stmt.childrenForFieldName("name").flatMap((n) => {
+  const entries = stmt.childrenForFieldName("name").flatMap((n) => {
     if (!n) return [];
-    const target = n.type === "aliased_import" ? n.childForFieldName("name") : n;
-    return target ? [dotted(target)] : [];
+    const aliased = n.type === "aliased_import";
+    const target = aliased ? n.childForFieldName("name") : n;
+    return target ? [{ parts: dotted(target), alias: aliased ? n.childForFieldName("alias")?.text : undefined }] : [];
   });
-  return { names, wildcard: stmt.namedChildren.some((c) => c?.type === "wildcard_import") };
+  return {
+    names: entries.map((e) => e.parts),
+    aliases: entries.map((e) => e.alias),
+    wildcard: stmt.namedChildren.some((c) => c?.type === "wildcard_import"),
+  };
 }
 
-function collectImports(builder: GraphBuilder, resolver: Resolver, f: SourceFile, fileId: string, root: Node): void {
+function collectImports(
+  builder: GraphBuilder,
+  resolver: Resolver,
+  f: SourceFile,
+  fileId: string,
+  root: Node,
+  facts: FileFacts,
+  scopes: Map<number, PyScope>,
+): void {
   const external = new Set<string>();
   const link = (target: string | undefined): void => {
     if (target) builder.addLink("Import", fileId, stableId(builder.repoId, "File", target));
   };
-  const plain = (stmt: Node): void => {
-    for (const parts of importedNames(stmt).names) {
+  const plain = (stmt: Node, bind: (name: string, b: Binding) => void): void => {
+    const { names, aliases } = importedNames(stmt);
+    names.forEach((parts, i) => {
       const hit = resolver.absolute(parts);
-      if (hit) link(hit);
-      else external.add(parts[0]);
-    }
+      link(hit);
+      if (hit) bind(aliases[i] ?? parts.join("."), { t: "mod", file: hit });
+      else {
+        external.add(parts[0]);
+        bind(aliases[i] ?? parts[0], { t: "ext" });
+      }
+    });
   };
-  const from = (stmt: Node): void => {
+  const from = (stmt: Node, bind: (name: string, b: Binding) => void): void => {
     const mod = stmt.childForFieldName("module_name");
     if (!mod) return;
-    const { names, wildcard } = importedNames(stmt);
+    const { names, aliases, wildcard } = importedNames(stmt);
     const isRelative = mod.type === "relative_import";
     const dottedMod = isRelative ? mod.namedChildren.find((c) => c?.type === "dotted_name") : mod;
     const parts = dottedMod ? dotted(dottedMod) : [];
@@ -177,24 +233,31 @@ function collectImports(builder: GraphBuilder, resolver: Resolver, f: SourceFile
       }
       ({ dir, file: modFile } = r);
     } else modFile = resolver.absolute(parts);
-    const targets = names.map((n) => {
-      const sub = isRelative
-        ? resolver.submodule(dir, parts, n[0])
-        : (resolver.absolute([...parts, n[0]]) ?? undefined);
-      return sub ?? modFile;
-    });
+    const subs = names.map((n) =>
+      isRelative ? resolver.submodule(dir, parts, n[0]) : (resolver.absolute([...parts, n[0]]) ?? undefined),
+    );
+    const targets = subs.map((sub) => sub ?? modFile);
     if (wildcard || names.length === 0) targets.push(modFile);
     if (targets.some((t) => t === undefined)) {
       if (isRelative) builder.stats.unresolvedImports++;
       else external.add(parts[0]);
     }
     for (const t of targets) link(t);
+    names.forEach((n, i) => {
+      const sub = subs[i];
+      const local = aliases[i] ?? n[0];
+      if (sub) bind(local, { t: "mod", file: sub });
+      else if (modFile) bind(local, { t: "from", file: modFile, name: n[0] });
+      else bind(local, isRelative ? { t: "unres" } : { t: "ext" });
+    });
   };
   const visit = (node: Node): void => {
     for (const c of node.namedChildren) {
       if (!c || c.type === "ERROR") continue;
-      if (c.type === "import_statement") plain(c);
-      else if (c.type === "import_from_statement") from(c);
+      const scope = scopes.get(c.id) ?? facts.module;
+      const bind = (name: string, b: Binding) => scope.table.set(name, b);
+      if (c.type === "import_statement") plain(c, bind);
+      else if (c.type === "import_from_statement") from(c, bind);
       else visit(c);
     }
   };
@@ -230,10 +293,13 @@ export function indexPython(builder: GraphBuilder, files: SourceFile[], read: Py
     }
     parsed.push({ file: f, id, tree });
   }
+  const all: FileFacts[] = [];
   for (const p of parsed) {
     const root = p.tree?.rootNode as Node;
-    discover(builder, p.file, p.id, root);
-    collectImports(builder, resolver, p.file, p.id, root);
+    const { facts, scopes } = discover(builder, p.file, p.id, root);
+    collectImports(builder, resolver, p.file, p.id, root, facts, scopes);
+    all.push(facts);
     p.tree?.delete();
   }
+  resolveFacts(builder, all);
 }
