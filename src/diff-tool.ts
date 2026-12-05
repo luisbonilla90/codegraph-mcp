@@ -5,8 +5,7 @@ import { type GraphDiff, diffGraphs } from "./diff.ts";
 import { loadGraph } from "./graph.ts";
 import { logEvent } from "./logger.ts";
 import { impact } from "./queries.ts";
-import type { ServerDeps } from "./server.ts";
-import { type SyncDeps, defaultSyncDeps, ensureFresh } from "./sync.ts";
+import { type ServerDeps, ensureFresh, syncDeps } from "./sync.ts";
 
 // diff_vs_base: compares the work tree's graph with the graph of the merge-base commit (built
 // from git objects only) and reports what the change touches. No source code is ever returned.
@@ -27,10 +26,6 @@ export type DiffVsBaseResult = {
   truncated: boolean;
   notes: string[];
 };
-
-/** Sync dependencies for a tool call: explicit ones, or the defaults sharing the server's store and logger. */
-export const syncDeps = (deps: ServerDeps): SyncDeps =>
-  deps.sync ?? { ...defaultSyncDeps, store: deps.store, logger: deps.logger };
 
 export async function diffVsBase(
   config: Config,

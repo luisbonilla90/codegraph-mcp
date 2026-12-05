@@ -44,6 +44,12 @@ export type SyncDeps = { store: (c: StoreConfig) => Promise<GraphStore>; now: ()
 export const defaultSyncDeps: SyncDeps = { store: openStore, now: () => Date.now(), logger: NOOP_LOGGER };
 const defaultDeps = defaultSyncDeps;
 
+export type ServerDeps = { store: (c: StoreConfig) => Promise<GraphStore>; sync?: SyncDeps; logger: Logger };
+
+/** Sync dependencies for a tool call: explicit ones, or the defaults sharing the server's store and logger. */
+export const syncDeps = (deps: ServerDeps): SyncDeps =>
+  deps.sync ?? { ...defaultSyncDeps, store: deps.store, logger: deps.logger };
+
 export function statePathFor(config: Config): string {
   return join(config.indexDir, `${repoHash(config.directory)}.state.json`);
 }
