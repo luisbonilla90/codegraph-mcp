@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { verifyBinary } from "./binary.ts";
 import type { Config } from "./config.ts";
+import { writeFileAtomic } from "./fsutil.ts";
 import { buildFilteredView } from "./mirror.ts";
 import { sandboxProfile } from "./sandbox.ts";
 import { buildIndex } from "./ts-indexer.ts";
@@ -32,17 +33,6 @@ export function relocateIndexPaths(graph: any, viewRoot: string, sourceRoot: str
     }
   }
   return graph;
-}
-
-/** Writes `data` to `target` atomically (temp file + rename) with mode 0600. */
-export function writeFileAtomic(target: string, data: string): void {
-  const tmp = join(dirname(target), `.${randomUUID()}.tmp`);
-  try {
-    writeFileSync(tmp, data, { mode: 0o600 });
-    renameSync(tmp, target);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
 }
 
 function execBinary(config: Config, viewRoot: string, binaryOutput: string): Promise<IndexerResult> {

@@ -5,7 +5,8 @@ import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { indexPathFor, resolveConfig } from "../src/config.ts";
-import { relocateIndexPaths, runIndexer, writeFileAtomic } from "../src/indexer.ts";
+import { writeFileAtomic } from "../src/fsutil.ts";
+import { relocateIndexPaths, runIndexer } from "../src/indexer.ts";
 import {
   type Behavior,
   IS_DARWIN,

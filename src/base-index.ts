@@ -3,10 +3,9 @@ import { join } from "node:path";
 import ts from "typescript";
 import { BaseError } from "./base.ts";
 import { type Config, repoHash } from "./config.ts";
+import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { type TreeEntry, gitBlobSha, listTree, readBlobs } from "./git.ts";
-import { writeFileAtomic } from "./indexer.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
-import { withLock } from "./sync.ts";
 import { type BuiltinGraph, GENERATOR, type IndexFs, type IndexInput, buildIndexFrom } from "./ts-indexer.ts";
 import {
   MAX_FILE_BYTES,

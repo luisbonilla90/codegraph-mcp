@@ -5,10 +5,11 @@ import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { type Config, repoHash, resolveConfig } from "../src/config.ts";
+import { withLock } from "../src/fsutil.ts";
 import { type LogFields, type LogLevel, type Logger, hashQuery } from "../src/logger.ts";
 import { type ServerDeps, callTool } from "../src/server.ts";
 import { closeStores, openStore } from "../src/stores.ts";
-import { defaultSyncDeps, ensureFresh, resetFreshness, withLock } from "../src/sync.ts";
+import { defaultSyncDeps, ensureFresh, resetFreshness } from "../src/sync.ts";
 import { tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
