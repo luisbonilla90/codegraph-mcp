@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, join, normalize, resolve } from "node:path";
 import { LOG_LEVELS, type LogLevel } from "./logger.ts";
-import type { StoreConfig } from "./stores.ts";
 
 // SHA-256 of https://github.com/CartographAI/graph/releases/download/v0.1.0/graph
 // (Mach-O arm64), verified 2026-11-17. Override only if you build/verify your own binary.
@@ -19,6 +18,8 @@ export const USAGE = [
 export class UsageError extends Error {}
 
 export type IndexerKind = "builtin" | "binary";
+
+export type StoreConfig = { kind: "ladybug"; dir: string };
 
 export type Config = {
   /** Absolute, normalized path of the repository to index. */

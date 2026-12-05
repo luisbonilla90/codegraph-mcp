@@ -3,15 +3,15 @@ import { CallToolRequestSchema, ListToolsRequestSchema, ToolSchema } from "@mode
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { BaseError } from "./base.ts";
-import { type Config, indexPathFor } from "./config.ts";
+import { type Config, type StoreConfig, indexPathFor } from "./config.ts";
 import { diffVsBase, syncDeps } from "./diff-tool.ts";
 import { NotFoundError, listEntityRelationships, listFileEntities, loadGraph } from "./graph.ts";
 import { runIndexer } from "./indexer.ts";
-import { type LogFields, type Logger, NOOP_LOGGER, errorFields, hashQuery } from "./logger.ts";
+import { type LogFields, type Logger, NOOP_LOGGER, errorFields, hashQuery, logEvent } from "./logger.ts";
 import { QueryError, cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "./queries.ts";
 import { UnsafeQueryError } from "./query-guard.ts";
 import type { GraphStore } from "./store.ts";
-import { type StoreConfig, logEvent, openStore } from "./stores.ts";
+import { openStore } from "./stores.ts";
 import { type SyncDeps, type SyncResult, ensureFresh } from "./sync.ts";
 
 export const SERVER_NAME = "mcp-server-codegraph";

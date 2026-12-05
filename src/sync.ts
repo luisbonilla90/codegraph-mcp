@@ -1,13 +1,13 @@
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { type Config, indexPathFor, repoHash } from "./config.ts";
+import { type Config, type StoreConfig, indexPathFor, repoHash } from "./config.ts";
 import { gitHead, readHistory } from "./git.ts";
 import type { Graph } from "./graph.ts";
 import { runIndexer, writeFileAtomic } from "./indexer.ts";
-import { type Logger, NOOP_LOGGER } from "./logger.ts";
+import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { type ProjectionStats, buildProjection, projectionStats } from "./projection.ts";
 import type { GraphStore } from "./store.ts";
-import { type StoreConfig, logEvent, openStore, storeKey } from "./stores.ts";
+import { openStore, storeKey } from "./stores.ts";
 import { GENERATOR, buildIndex } from "./ts-indexer.ts";
 import { walkSources } from "./walk.ts";
 

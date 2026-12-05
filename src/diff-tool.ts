@@ -3,9 +3,9 @@ import { resolveBase } from "./base.ts";
 import { type Config, indexPathFor } from "./config.ts";
 import { type GraphDiff, diffGraphs } from "./diff.ts";
 import { loadGraph } from "./graph.ts";
+import { logEvent } from "./logger.ts";
 import { impact } from "./queries.ts";
 import type { ServerDeps } from "./server.ts";
-import { logEvent } from "./stores.ts";
 import { type SyncDeps, defaultSyncDeps, ensureFresh } from "./sync.ts";
 
 // diff_vs_base: compares the work tree's graph with the graph of the merge-base commit (built
