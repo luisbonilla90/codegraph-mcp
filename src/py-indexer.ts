@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import type { Node } from "web-tree-sitter";
-import { type GraphBuilder, OrdinalCounter, isTestPath, stableId } from "./index-common.ts";
+import { type GraphBuilder, OrdinalCounter, isTestEntry, isTestPath, stableId } from "./index-common.ts";
 import {
   type Binding,
   type FileFacts,
@@ -271,6 +271,8 @@ export function indexPython(builder: GraphBuilder, files: SourceFile[], read: Py
   const rels = new Set(files.map((f) => f.rel));
   const resolver = new Resolver(rels);
   const parsed: PyFile[] = [];
+  // Per-language fallback: no test_*.py / *_test.py among the Python files means every Python test file is an entry.
+  const hasEntries = files.some((f) => isTestEntry(f.rel));
   for (const f of files) {
     const raw = read ? read(f.abs) : readFileSync(f.abs, "utf-8");
     if (raw === undefined) continue;
@@ -283,7 +285,7 @@ export function indexPython(builder: GraphBuilder, files: SourceFile[], read: Py
       sha: createHash("sha256").update(text).digest("hex").slice(0, 16),
       loc: text.split("\n").length,
       isTest,
-      testEntry: isTest,
+      testEntry: hasEntries ? isTestEntry(f.rel) : isTest,
     });
     if (tree.rootNode.hasError) {
       builder.stats.syntaxErrors.push({

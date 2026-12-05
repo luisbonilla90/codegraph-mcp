@@ -634,6 +634,87 @@ describe("python inheritance and override", () => {
   });
 });
 
+describe("python test flags", () => {
+  const flags = (g: BuiltinGraph) =>
+    Object.fromEntries(
+      g.nodes.filter((n) => n.type === "File").map((n) => [n.name, [n.data?.isTest, n.data?.testEntry]]),
+    );
+
+  test("test_*.py and *_test.py are entries; conftest.py and tests/ helpers are not", async (t) => {
+    const g = await index(t, {
+      "src/m.py": "def m(): pass\n",
+      "test_a.py": "",
+      "pkg/b_test.py": "",
+      "conftest.py": "",
+      "tests/helpers.py": "",
+    });
+    assert.deepEqual(flags(g), {
+      "conftest.py": [true, false],
+      "pkg/b_test.py": [true, true],
+      "src/m.py": [false, false],
+      "test_a.py": [true, true],
+      "tests/helpers.py": [true, false],
+    });
+  });
+
+  test("fallback is per language", async (t) => {
+    const g = await index(t, {
+      "test/foo.py": "",
+      "test/h.py": "",
+      "a.test.ts": "export {};\n",
+      "test/h.ts": "export {};\n",
+    });
+    assert.deepEqual(flags(g), {
+      "a.test.ts": [true, true],
+      "test/foo.py": [true, true],
+      "test/h.py": [true, true],
+      "test/h.ts": [true, false],
+    });
+  });
+
+  test("tests_for returns only entries, including one reached through a helper", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeFiles(repo, {
+      "core.py": "def helper(): return 1\n",
+      "tests/helpers.py": "from core import helper\ndef h(): return helper()\n",
+      "test_core.py": "from core import helper\n",
+      "test_via.py": "from tests.helpers import h\n",
+      "conftest.py": "from core import helper\n",
+    });
+    const config = resolveConfig(
+      repo,
+      {
+        CODEGRAPH_HOME: join(base, "home"),
+        CODEGRAPH_REPO_ID: "py",
+        CODEGRAPH_BACKEND: "ladybug",
+        CODEGRAPH_INDEXER: "builtin",
+      },
+      process.platform,
+      homedir(),
+    );
+    t.after(() => closeStores());
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await createServer(config).connect(serverT);
+    const client = new Client({ name: "t", version: "0" });
+    await client.connect(clientT);
+    t.after(() => client.close());
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = (await client.callTool({ name, arguments: args })) as {
+        content: { text: string }[];
+        isError?: boolean;
+      };
+      assert.equal(r.isError, undefined, r.content[0].text);
+      return r.content[0].text;
+    };
+    await call("index", {});
+    const out = await call("tests_for", { path: "core.py" });
+    assert.match(out, /test_core\.py/);
+    assert.match(out, /test_via\.py/);
+    assert.doesNotMatch(out, /conftest|helpers\.py/);
+  });
+});
+
 describe("python syntax errors", () => {
   test("entities outside ERROR nodes survive; one entry per file, fixed message", async (t) => {
     const g = await index(t, {
@@ -703,7 +784,7 @@ describe("mixed repos and determinism", () => {
     assert.deepEqual(importsOf(g, "web/app.ts"), ["web/h.ts"]);
     assert.deepEqual(external(g, "svc/api.py"), ["express"]);
     assert.deepEqual(g.stats.skipped, [{ rel: "types.pyi", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/4");
+    assert.equal(g.generator, "codegraph-builtin/5");
   });
 
   test("two runs give byte-identical JSON; buildIndex works once the grammar is loaded", async (t) => {

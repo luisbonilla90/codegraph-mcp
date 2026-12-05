@@ -304,7 +304,7 @@ describe("runIndexer (builtin)", () => {
     assert.match(r.stderr, /^syntax error in bad\.ts: /);
     assert.equal(fileMode(output), 0o600);
     const g = readJson(output) as { generator: string; nodes: unknown[] };
-    assert.equal(g.generator, "codegraph-builtin/4");
+    assert.equal(g.generator, "codegraph-builtin/5");
   });
 
   test("clean repo: empty stderr", async (t) => {

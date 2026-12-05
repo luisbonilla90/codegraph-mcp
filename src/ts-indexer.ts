@@ -16,7 +16,7 @@ import { type Skipped, type SourceFile, walkSources } from "./walk.ts";
 // -> assembly (index-common: link dedup, sorting, fan-in/out). Language-agnostic parts live in
 // index-common.ts so another language indexer can reuse them.
 
-export const GENERATOR = "codegraph-builtin/4";
+export const GENERATOR = "codegraph-builtin/5";
 
 export type { BuiltinGraph, EntityKind, IndexStats, LinkKind } from "./index-common.ts";
 export { isTestEntry, isTestPath, stableId } from "./index-common.ts";
