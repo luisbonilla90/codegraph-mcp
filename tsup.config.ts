@@ -1,10 +1,23 @@
+import { copyFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { defineConfig } from "tsup";
+
+const require = createRequire(import.meta.url);
 
 export default defineConfig({
   entry: {
     index: "src/index.ts",
   },
   sourcemap: true,
+  // The tree-sitter runtime and the Python grammar are loaded from disk next to the bundle.
+  onSuccess: async () => {
+    for (const [spec, name] of [
+      ["web-tree-sitter/tree-sitter.wasm", "tree-sitter.wasm"],
+      ["tree-sitter-python/tree-sitter-python.wasm", "tree-sitter-python.wasm"],
+    ]) {
+      copyFileSync(require.resolve(spec), `dist/${name}`);
+    }
+  },
   clean: true,
   format: ["esm"],
   platform: "node",
