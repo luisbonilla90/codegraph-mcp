@@ -1,6 +1,6 @@
 # Story 001 — Soporte para Python en el indexador
 
-**Estado:** refinada; #9 (`testEntry`) y #10 (partir `buildIndexFrom`) ya implementados en la rama `design-cleanup-and-python` · **Prioridad:** alta · **Tamaño estimado:** XL (≈ 8–10 días: spike 0,5 d + 3 PR)
+**Estado:** implementada en `design-cleanup-and-python` (pendiente revisión de precisión) · **Prioridad:** alta · **Tamaño estimado:** XL (≈ 8–10 días: spike 0,5 d + 3 PR)
 
 ## Historia
 
@@ -151,37 +151,47 @@ Común a los tres: `npm test`, `npm run typecheck`, biome y `npm run test:covera
 
 **PR1 — descubrimiento, entidades e imports (≈ 3 días).** Alcance 1, 2, 3, 6 (sin fan), 8, 9.
 
-- [ ] `test/py-indexer.test.ts`: un fixture por regla de los puntos 2, 3 y 8, con ids, `qname`,
+- [x] `test/py-indexer.test.ts`: un fixture por regla de los puntos 2, 3 y 8, con ids, `qname`,
       rangos, `external` y `stats` esperados.
-- [ ] Fixture mixto (`.py` + `.ts`): un solo índice con File de ambos lenguajes.
-- [ ] Determinismo: dos corridas dan el mismo JSON byte a byte con `stats.ms` = 0.
-- [ ] `test/base-index.test.ts`: un commit con `.py` da el mismo índice desde objetos git que
+- [x] Fixture mixto (`.py` + `.ts`): un solo índice con File de ambos lenguajes.
+- [x] Determinismo: dos corridas dan el mismo JSON byte a byte con `stats.ms` = 0.
+- [x] `test/base-index.test.ts`: un commit con `.py` da el mismo índice desde objetos git que
       desde el árbol de trabajo.
-- [ ] `test/sync.test.ts`: editar un `.py` reindexa con razón `files changed`.
-- [ ] `test/walk.test.ts`: `.pyi` sale en `skipped` como `declaration`; `x.egg-info/` se excluye.
+- [x] `test/sync.test.ts`: editar un `.py` reindexa con razón `files changed`.
+- [x] `test/walk.test.ts`: `.pyi` sale en `skipped` como `declaration`; `x.egg-info/` se excluye.
 
 **PR2 — llamadas, herencia y override (≈ 3 días).** Alcance 4, 5 y fan-in/out.
 
-- [ ] Un fixture por regla del punto 4 y del 5, incluido un caso negativo por cada forma que
+- [x] Un fixture por regla del punto 4 y del 5, incluido un caso negativo por cada forma que
       debe quedar sin arista.
-- [ ] `impact` y `dependencies` sobre el fixture devuelven los archivos esperados (test e2e).
-- [ ] `node dist/index.js --sync <repo>` sale con 0 en `repo-b`, `repo_a` (mixto) y `repo-c`.
-- [ ] Reportado en la descripción del PR, sin umbral: por repo, `Call`, `unresolvedCalls`,
+- [x] `impact` y `dependencies` sobre el fixture devuelven los archivos esperados (test e2e).
+- [x] `node dist/index.js --sync <repo>` sale con 0 en `repo-b`, `repo_a` (mixto) y `repo-c`.
+- [x] Reportado en la descripción del PR, sin umbral: por repo, `Call`, `unresolvedCalls`,
       `externalCalls`, `unresolvedImports`, y `ms`/`rssMB` del evento `index.build` del log.
 - [ ] Muestra de precisión, reportada: por repo, las 30 aristas `Call` con origen en un `.py` de
       menor `sha256(source_id + target_id)`. La etiqueta quien revisa el PR, no el autor.
       Correcta = en `data.line` del origen hay una llamada cuyo destino real es la entidad
       destino. Cada arista incorrecta se arregla con su fixture o se documenta como límite.
 
+Contadores del PR2 (medidos con `--sync`):
+
+| repo | Call | unresolvedCalls | externalCalls | unresolvedImports | ms | rssMB |
+|------|------|-----------------|---------------|-------------------|----|-------|
+| repo-b | 1979 | 3374 | 2118 | 0 | 322 | 195 |
+| repo_a | 1526 | 10467 | 4371 | 2 | 1105 | 256 |
+| repo-c | 2134 | 12911 | 11657 | 1 | 978 | 261 |
+
+Muestra de precisión: los archivos de muestra están pendientes de etiquetado humano (no es umbral de merge).
+
 **PR3 — tests y documentación (≈ 2 días).** Alcance 7.
 
-- [ ] Fixtures: `test_a.py` y `b_test.py` son `isTest` y `testEntry`; `conftest.py` y
+- [x] Fixtures: `test_a.py` y `b_test.py` son `isTest` y `testEntry`; `conftest.py` y
       `tests/helpers.py` son `isTest` y no entry; fallback por lenguaje en un fixture mixto.
-- [ ] `tests_for` sobre un módulo del fixture devuelve solo entries, incluido el que llega por un helper.
-- [ ] `README.md`, `docs/claude-code.md`, `CLAUDE.md` y la descripción de `cypher_read`
+- [x] `tests_for` sobre un módulo del fixture devuelve solo entries, incluido el que llega por un helper.
+- [x] `README.md`, `docs/claude-code.md`, `CLAUDE.md` y la descripción de `cypher_read`
       (`src/server.ts`) dicen qué cubre Python y los límites del punto 4; ninguno dice
       "JS/TS only". `docs/indexer-use-cases.md` §7 queda igual que el Alcance.
-- [ ] Rendimiento: el `ms` de `index.build` en `repo_a` no supera en más de un 25% al
+- [x] Rendimiento: el `ms` de `index.build` en `repo_a` no supera en más de un 25% al
       reportado en el PR2.
 
 ## Riesgos
