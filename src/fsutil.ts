@@ -1,5 +1,15 @@
-import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 // Small filesystem helpers shared by the sync, indexer and base-index modules: an exclusive lock
@@ -19,27 +29,33 @@ export function pidAlive(pid: number): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Runs `fn` holding an exclusive lock file. Stale locks (dead pid or too old) are broken. */
+/**
+ * Runs `fn` holding an exclusive lock file. Stale locks (dead pid or too old) are broken. The lock
+ * holds a unique token (`<pid>:<hex>`), is released only while it still holds ours, and has its
+ * mtime refreshed every `heartbeatMs` so a live holder is never judged too old.
+ */
 export async function withLock<T>(
   lockPath: string,
   fn: () => Promise<T>,
   waitMs = LOCK_WAIT_MS,
   onWait?: (ms: number) => void,
+  heartbeatMs = LOCK_STALE_MS / 3,
 ): Promise<T> {
   const t0 = Date.now();
   const deadline = t0 + waitMs;
   let waited = false;
+  const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
   for (;;) {
     try {
       const fd = openSync(lockPath, "wx", 0o600);
-      writeSync(fd, String(process.pid));
+      writeSync(fd, token);
       closeSync(fd);
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       let stale = false;
       try {
-        const pid = Number(readFileSync(lockPath, "utf-8"));
+        const pid = Number.parseInt(readFileSync(lockPath, "utf-8"), 10); // `<pid>:<hex>` or legacy `<pid>`
         const age = Date.now() - statSync(lockPath).mtimeMs;
         stale = age > LOCK_STALE_MS || (pid > 0 && pid !== process.pid && !pidAlive(pid));
       } catch {
@@ -55,10 +71,24 @@ export async function withLock<T>(
     }
   }
   if (waited && onWait) onWait(Date.now() - t0);
+  const beat = setInterval(() => {
+    try {
+      const now = new Date();
+      utimesSync(lockPath, now, now);
+    } catch {
+      // lock removed by someone else: nothing to keep fresh
+    }
+  }, heartbeatMs);
+  beat.unref();
   try {
     return await fn();
   } finally {
-    rmSync(lockPath, { force: true });
+    clearInterval(beat);
+    try {
+      if (readFileSync(lockPath, "utf-8") === token) rmSync(lockPath, { force: true });
+    } catch {
+      // already gone
+    }
   }
 }
 
