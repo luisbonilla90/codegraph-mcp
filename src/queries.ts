@@ -94,18 +94,35 @@ async function bfs(
 
 const TEST_EXPAND_DEPTH = 3;
 
-/** Only runnable tests: a reached helper/fixture (isTest, not an entry) becomes the entries that import it. */
+/**
+ * Only runnable tests: each reached helper/fixture (isTest, not an entry) becomes the entries that import it,
+ * up to TEST_EXPAND_DEPTH hops. A helper no entry imports (pytest `conftest.py`, Jest setup files) is kept
+ * as is: under-reporting tests is worse than over-reporting them.
+ */
 async function testEntries(g: GraphReader, repo: string, reached: Map<string, boolean>): Promise<Set<string>> {
   const out = new Set<string>();
-  const helpers: string[] = [];
-  for (const [file, entry] of reached) entry ? out.add(file) : helpers.push(file);
-  const seen = new Set(helpers);
-  let frontier = helpers;
+  for (const [file, entry] of reached) {
+    if (entry) {
+      out.add(file);
+      continue;
+    }
+    const entries = await entriesImporting(g, repo, file);
+    if (entries.size === 0) out.add(file);
+    for (const e of entries) out.add(e);
+  }
+  return out;
+}
+
+/** Test entries that import `helper` through test files only, up to TEST_EXPAND_DEPTH hops. */
+async function entriesImporting(g: GraphReader, repo: string, helper: string): Promise<Set<string>> {
+  const found = new Set<string>();
+  const seen = new Set([helper]);
+  let frontier = [helper];
   for (let d = 1; d <= TEST_EXPAND_DEPTH && frontier.length > 0; d++) {
     const next: string[] = [];
     for (const r of await g.importersOf(repo, frontier, MAX_VISITED)) {
       if (!r.isTest) continue;
-      if (r.testEntry) out.add(r.file);
+      if (r.testEntry) found.add(r.file);
       else if (!seen.has(r.file)) {
         seen.add(r.file);
         next.push(r.file);
@@ -113,7 +130,7 @@ async function testEntries(g: GraphReader, repo: string, reached: Map<string, bo
     }
     frontier = next;
   }
-  return out;
+  return found;
 }
 
 /** Files that import any of `files`, transitively up to `depth`. */

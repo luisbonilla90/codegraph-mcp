@@ -107,6 +107,22 @@ describe("test lists", () => {
     assert.deepEqual(r.tests, ["a.test.ts", "test/t2.ts"]);
     assert.equal(r.summary.testFiles, 2);
   });
+
+  test("a helper no entry imports (conftest.py, setup files) stays in the list", async () => {
+    const conftest = { ...dep(1, "test", true), file: "tests/conftest.py", testEntry: false };
+    const used = { ...dep(3, "test", true), file: "tests/helpers.py", testEntry: false };
+    class Imports extends ScriptedReader {
+      async importersOf(_r: string, files: string[]) {
+        const rows: Record<string, { file: string; isTest: boolean; testEntry: boolean }[]> = {
+          "tests/helpers.py": [{ file: "tests/test_a.py", isTest: true, testEntry: true }],
+        };
+        return files.flatMap((f) => rows[f] ?? []);
+      }
+    }
+    const g = new Imports({ target, dependents: [conftest, used] });
+    const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "f" }]);
+    assert.deepEqual(r.tests, ["tests/conftest.py", "tests/test_a.py"]);
+  });
 });
 
 describe("estimateChange heuristic", () => {
