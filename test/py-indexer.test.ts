@@ -672,7 +672,7 @@ describe("python test flags", () => {
     });
   });
 
-  test("tests_for returns only entries, including one reached through a helper", async (t) => {
+  test("tests_for returns entries, one reached through a helper, and conftest.py (no entry imports it)", async (t) => {
     const base = tempDir(t);
     const repo = join(base, "repo");
     writeFiles(repo, {
@@ -709,9 +709,7 @@ describe("python test flags", () => {
     };
     await call("index", {});
     const out = await call("tests_for", { path: "core.py" });
-    assert.match(out, /test_core\.py/);
-    assert.match(out, /test_via\.py/);
-    assert.doesNotMatch(out, /conftest|helpers\.py/);
+    assert.deepEqual(JSON.parse(out), ["conftest.py", "test_core.py", "test_via.py"]);
   });
 });
 

@@ -142,6 +142,18 @@ export function storeContract(b: Backend): void {
       await ensureFresh(config);
     });
 
+    test("test lists keep a helper no runnable test imports (setup file, conftest.py)", async () => {
+      const files = { "test/setup.ts": 'import { util } from "../src/core/util";\nutil(0);\n' };
+      writeFiles(config.directory, files);
+      resetFreshness();
+      await ensureFresh(config);
+      const expected = ["test/handler.test.ts", "test/setup.ts"];
+      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), expected);
+      for (const f of Object.keys(files)) rmSync(join(config.directory, f));
+      resetFreshness();
+      await ensureFresh(config);
+    });
+
     test("dependencies list callees, imported files and packages", async () => {
       const r = await dependencies(g, repoId, [{ path: "src/api/handler.ts", name: "handle" }], 3);
       const reached = r.byFile.flatMap((x) => x.entities.map((e) => `${x.file}:${e}`));

@@ -36,7 +36,8 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   parameters are unresolved), does not follow re-exports through `__init__.py`, skips calls in default arguments and
   class-base expressions, resolves imports only from the repo root and `src/` (other roots, e.g. `src/python/`, show
   up as external), does not bind `__all__` or star-import names, skips `.pyi` and ignores dynamic calls. Test files:
-  `test_*.py` and `*_test.py` are entries for `tests_for`; `conftest.py` and helpers are not.
+  `test_*.py` and `*_test.py` are entries for `tests_for`; `conftest.py` and helpers are not. A reached helper is
+  replaced by the entries that import it; one no entry imports (e.g. `conftest.py`) is listed itself.
 ```
 
 ## Useful Cypher (`cypher_read`)
