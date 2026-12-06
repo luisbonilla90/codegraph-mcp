@@ -1,12 +1,12 @@
-import { type LogFields, type LogLevel, type Logger, NOOP_LOGGER } from "./logger.ts";
+import type { StoreConfig } from "./config.ts";
+import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { PROJECTION_VERSION } from "./projection.ts";
 import type { GraphStore } from "./store.ts";
 
-// Composition root for graph stores: which backends exist, how a target is identified and how a
-// store is opened. Adding a backend means a new adapter, a new StoreConfig variant and one case
-// here; domain code and the store port do not change.
-
-export type StoreConfig = { kind: "ladybug"; dir: string };
+// Composition root for graph stores: how a target is identified and how a store is opened. Only
+// the LadybugDB backend exists; adding another means a new adapter, a new StoreConfig variant and
+// changes to storeKey and open here (both hardcode ladybug today); domain code and the store port
+// do not change.
 
 /**
  * Identity of a store target plus the projection schema version: when it changes, the repo must
@@ -15,15 +15,6 @@ export type StoreConfig = { kind: "ladybug"; dir: string };
 export function storeKey(c: StoreConfig | undefined): string | null {
   if (!c) return null;
   return `ladybug:${c.dir}#p${PROJECTION_VERSION}`;
-}
-
-/** Logs one event; a logger that throws must never change what a tool or a sync does. */
-export function logEvent(logger: Logger, level: Exclude<LogLevel, "off">, event: string, fields?: LogFields): void {
-  try {
-    logger.event(level, event, fields);
-  } catch {
-    // logging is best effort
-  }
 }
 
 async function open(c: StoreConfig, logger: Logger): Promise<GraphStore> {

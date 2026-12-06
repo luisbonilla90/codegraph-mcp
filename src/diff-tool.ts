@@ -3,10 +3,9 @@ import { resolveBase } from "./base.ts";
 import { type Config, indexPathFor } from "./config.ts";
 import { type GraphDiff, diffGraphs } from "./diff.ts";
 import { loadGraph } from "./graph.ts";
+import { logEvent } from "./logger.ts";
 import { impact } from "./queries.ts";
-import type { ServerDeps } from "./server.ts";
-import { logEvent } from "./stores.ts";
-import { type SyncDeps, defaultSyncDeps, ensureFresh } from "./sync.ts";
+import { type ServerDeps, ensureFresh, syncDeps } from "./sync.ts";
 
 // diff_vs_base: compares the work tree's graph with the graph of the merge-base commit (built
 // from git objects only) and reports what the change touches. No source code is ever returned.
@@ -27,10 +26,6 @@ export type DiffVsBaseResult = {
   truncated: boolean;
   notes: string[];
 };
-
-/** Sync dependencies for a tool call: explicit ones, or the defaults sharing the server's store and logger. */
-export const syncDeps = (deps: ServerDeps): SyncDeps =>
-  deps.sync ?? { ...defaultSyncDeps, store: deps.store, logger: deps.logger };
 
 export async function diffVsBase(
   config: Config,
@@ -70,7 +65,8 @@ export async function diffVsBase(
     // Changed test files are targets themselves (impact never counts a target's own file) and certain:
     // always included, even when the targets are capped.
     const testFiles = new Set<string>();
-    for (const n of head.nodes) if (n.type === "File" && n.data?.isTest === true) testFiles.add(n.name as string);
+    for (const n of head.nodes)
+      if (n.type === "File" && (n.data?.testEntry ?? n.data?.isTest) === true) testFiles.add(n.name as string);
     const changedTests = changed.filter((p) => testFiles.has(p));
     const targets = changed.slice(0, MAX_TEST_TARGETS).map((path) => ({ path }));
     if (targets.length > 0) {

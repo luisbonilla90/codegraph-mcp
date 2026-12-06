@@ -46,6 +46,7 @@ const NODE_COLUMNS: [string, string, ColumnType][] = [
   ["fanOut", "fanOut", "INT64"],
   ["exported", "exported", "BOOLEAN"],
   ["isTest", "isTest", "BOOLEAN"],
+  ["testEntry", "testEntry", "BOOLEAN"],
   ["sha", "sha", "STRING"],
   ["external", "external", "STRING[]"],
   ["commits", "commits", "INT64"],
@@ -110,7 +111,7 @@ const castMap = (cols: [string, string, ColumnType][]) =>
 const ENTITY_FIELDS =
   "n.id AS id, n.kind AS kind, n.file AS file, coalesce(n.qname, n.name) AS qname, n.startLine AS startLine, " +
   "n.endLine AS endLine, n.loc AS loc, n.cc AS cc, n.exported AS exported, n.fanIn AS fanIn, n.fanOut AS fanOut, " +
-  "n.isTest AS isTest, n.module AS module";
+  "n.isTest AS isTest, coalesce(n.testEntry, n.isTest) AS testEntry, n.module AS module";
 
 /** Maps column names back to the shared EntityRow shape. */
 function entity(r: Row): EntityRow {
@@ -306,16 +307,21 @@ export class LadybugStore implements GraphStore {
       .slice(0, maxRows);
   }
 
-  async importersOf(repo: string, files: string[], maxRows: number): Promise<{ file: string; isTest: boolean }[]> {
+  async importersOf(
+    repo: string,
+    files: string[],
+    maxRows: number,
+  ): Promise<{ file: string; isTest: boolean; testEntry: boolean }[]> {
     const rows = await this.read(
       repo,
       `MATCH (a:CodeNode)-[:IMPORTS]->(b:CodeNode)
        WHERE a.repo = $repo AND b.repo = $repo AND a.kind = 'File' AND b.kind = 'File' AND b.file IN $files
-       RETURN DISTINCT a.file AS file, coalesce(a.isTest, false) AS isTest ORDER BY file`,
+       RETURN DISTINCT a.file AS file, coalesce(a.isTest, false) AS isTest,
+              coalesce(a.testEntry, a.isTest, false) AS testEntry ORDER BY file`,
       { files },
       maxRows,
     );
-    return rows.map((r) => ({ file: r.file as string, isTest: Boolean(r.isTest) }));
+    return rows.map((r) => ({ file: r.file as string, isTest: Boolean(r.isTest), testEntry: Boolean(r.testEntry) }));
   }
 
   async importsOf(repo: string, files: string[]): Promise<string[]> {

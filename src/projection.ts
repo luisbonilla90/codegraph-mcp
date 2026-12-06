@@ -7,7 +7,7 @@ import type { Graph, GraphNode } from "./graph.ts";
 export type Row = Record<string, unknown>;
 
 /** Bump when the projected shape (properties, relationship types, semantics) changes: forces reloads. */
-export const PROJECTION_VERSION = 1;
+export const PROJECTION_VERSION = 2;
 
 export type ProjectedNode = { label: string; props: Row };
 export type ProjectedRel = { type: string; s: string; t: string; p: Row };
@@ -137,6 +137,9 @@ export function buildProjection(
     const props = nodeProperties(n, repo, fileNode?.name);
     // Entities inherit the test flag of their file, so queries can tell test code apart.
     if (fileNode?.data?.isTest !== undefined && props.isTest === undefined) props.isTest = fileNode.data.isTest;
+    if (fileNode?.data?.testEntry !== undefined && props.testEntry === undefined) {
+      props.testEntry = fileNode.data.testEntry;
+    }
     if (n.type === "File" && history && n.name) {
       const h = history.files.get(n.name);
       props.commits = h?.commits ?? 0;

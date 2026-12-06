@@ -82,12 +82,15 @@ Nodo `Import` + link `ImportSource` al archivo destino:
 
 ## 7. Python (tree-sitter)
 
+> Alcance v1: `docs/stories/001-python-support.md`. Lo no listado en la story (p. ej. `from ..pkg import *` ligando
+> nombres, re-exports por `__init__`, llamadas sin tipos como `x.m()`) queda fuera de v1.
+
 - `def`, `async def`, `class`, métodos y funciones anidadas.
 - Decoradores (`@property`, `@staticmethod`) con un rango consistente.
-- `import a`, `import a.b as c`, `from x import y`, `from . import z`, `from ..pkg import *`.
-- Resolución de imports relativos y de paquetes (`__init__.py`).
+- `import a`, `import a.b as c`, `from x import y`, `from . import z`, `from ..pkg import *` (la arista se emite; los nombres no se ligan).
+- Resolución de imports relativos y de paquetes (`__init__.py`); raíces: el repo y `src/`.
 - `class A(B, C)` da dos `Inheritance`; `class A(metaclass=M)` no cuenta.
-- Llamadas: `f()`, `self.m()`, `super().m()`, `mod.f()`.
+- Llamadas: `f()`, `self.m()`, `cls.m()`, `super().m()`, `mod.f()`, `Clase()`. Sin tipos: `x.m()`, `self.a.m()` y parámetros llamados quedan sin resolver.
 - `if __name__ == "__main__":` con sus llamadas en el top-level.
 - Errores de sintaxis: indexado parcial, sin abortar.
 

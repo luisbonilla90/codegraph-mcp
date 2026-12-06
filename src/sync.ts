@@ -1,14 +1,15 @@
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { type Config, indexPathFor, repoHash } from "./config.ts";
+import { type Config, type StoreConfig, indexPathFor, repoHash } from "./config.ts";
+import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { gitHead, readHistory } from "./git.ts";
 import type { Graph } from "./graph.ts";
-import { runIndexer, writeFileAtomic } from "./indexer.ts";
-import { type Logger, NOOP_LOGGER } from "./logger.ts";
+import { runIndexer } from "./indexer.ts";
+import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { type ProjectionStats, buildProjection, projectionStats } from "./projection.ts";
 import type { GraphStore } from "./store.ts";
-import { type StoreConfig, logEvent, openStore, storeKey } from "./stores.ts";
-import { GENERATOR, buildIndex } from "./ts-indexer.ts";
+import { openStore, storeKey } from "./stores.ts";
+import { GENERATOR, buildIndexAsync } from "./ts-indexer.ts";
 import { walkSources } from "./walk.ts";
 
 // Keeps the JSON index and its graph-store projection in step with the working tree. Before a
@@ -18,8 +19,6 @@ import { walkSources } from "./walk.ts";
 // concurrent callers share the same in-flight sync.
 
 export const STATE_VERSION = 2;
-export const LOCK_STALE_MS = 15 * 60 * 1000;
-export const LOCK_WAIT_MS = 20 * 60 * 1000;
 /** A freshness check this recent is trusted without re-walking the tree. */
 export const CHECK_INTERVAL_MS = 2000;
 
@@ -45,6 +44,12 @@ export type SyncDeps = { store: (c: StoreConfig) => Promise<GraphStore>; now: ()
 export const defaultSyncDeps: SyncDeps = { store: openStore, now: () => Date.now(), logger: NOOP_LOGGER };
 const defaultDeps = defaultSyncDeps;
 
+export type ServerDeps = { store: (c: StoreConfig) => Promise<GraphStore>; sync?: SyncDeps; logger: Logger };
+
+/** Sync dependencies for a tool call: explicit ones, or the defaults sharing the server's store and logger. */
+export const syncDeps = (deps: ServerDeps): SyncDeps =>
+  deps.sync ?? { ...defaultSyncDeps, store: deps.store, logger: deps.logger };
+
 export function statePathFor(config: Config): string {
   return join(config.indexDir, `${repoHash(config.directory)}.state.json`);
 }
@@ -59,60 +64,6 @@ function readState(path: string): State | undefined {
     return s.version === STATE_VERSION ? s : undefined;
   } catch {
     return undefined;
-  }
-}
-
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Runs `fn` holding an exclusive lock file. Stale locks (dead pid or too old) are broken. */
-export async function withLock<T>(
-  lockPath: string,
-  fn: () => Promise<T>,
-  waitMs = LOCK_WAIT_MS,
-  onWait?: (ms: number) => void,
-): Promise<T> {
-  const t0 = Date.now();
-  const deadline = t0 + waitMs;
-  let waited = false;
-  for (;;) {
-    try {
-      const fd = openSync(lockPath, "wx", 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      let stale = false;
-      try {
-        const pid = Number(readFileSync(lockPath, "utf-8"));
-        const age = Date.now() - statSync(lockPath).mtimeMs;
-        stale = age > LOCK_STALE_MS || (pid > 0 && pid !== process.pid && !pidAlive(pid));
-      } catch {
-        continue; // lock vanished between open and read: retry
-      }
-      if (stale) {
-        rmSync(lockPath, { force: true });
-        continue;
-      }
-      if (Date.now() > deadline) throw new Error(`timed out waiting for index lock ${lockPath}`);
-      waited = true;
-      await sleep(150);
-    }
-  }
-  if (waited && onWait) onWait(Date.now() - t0);
-  try {
-    return await fn();
-  } finally {
-    rmSync(lockPath, { force: true });
   }
 }
 
@@ -204,7 +155,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
       const tBuild = deps.now();
       let graph: Graph & { stats?: { entities?: number; files?: number } };
       if (config.indexer === "builtin") {
-        graph = buildIndex(config.directory, config.repoId);
+        graph = await buildIndexAsync(config.directory, config.repoId);
         writeFileAtomic(indexPath, JSON.stringify(graph));
       } else {
         await runIndexer(config, indexPath);

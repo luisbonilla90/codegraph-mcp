@@ -3,9 +3,9 @@ import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { verifyBinary } from "./binary.ts";
 import { type Config, UsageError, parseCli } from "./config.ts";
 import { runIndexer } from "./indexer.ts";
-import { type Logger, NOOP_LOGGER } from "./logger.ts";
+import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { createServer } from "./server.ts";
-import { closeStores, logEvent, openStore } from "./stores.ts";
+import { closeStores, openStore } from "./stores.ts";
 import { defaultSyncDeps, ensureFresh } from "./sync.ts";
 
 export type MainDeps = {

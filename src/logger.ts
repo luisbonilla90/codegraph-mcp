@@ -162,3 +162,12 @@ export function createFileLogger(o: FileLoggerOptions): Logger {
     },
   };
 }
+
+/** Logs one event; a logger that throws must never change what a tool or a sync does. */
+export function logEvent(logger: Logger, level: Exclude<LogLevel, "off">, event: string, fields?: LogFields): void {
+  try {
+    logger.event(level, event, fields);
+  } catch {
+    // logging is best effort
+  }
+}

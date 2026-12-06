@@ -11,6 +11,7 @@ import {
   buildIndex,
   buildIndexFrom,
   cyclomatic,
+  isTestEntry,
   isTestPath,
   packageName,
   stableId,
@@ -122,7 +123,7 @@ describe("buildIndex: discovery and structure", () => {
       "test/use.test.ts",
     ]);
     assert.deepEqual(g.stats.skipped, [{ rel: "src/types.d.ts", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/1");
+    assert.equal(g.generator, "codegraph-builtin/5");
     assert.equal(g.repo, "fixture");
   });
 
@@ -176,6 +177,8 @@ describe("buildIndex: discovery and structure", () => {
     assert.equal(entity("src/shapes.ts", "over")?.data?.exported, undefined);
     assert.equal(g.nodes.find((n) => n.name === "test/use.test.ts")?.data?.isTest, true);
     assert.equal(g.nodes.find((n) => n.name === "src/use.ts")?.data?.isTest, false);
+    assert.equal(g.nodes.find((n) => n.name === "test/use.test.ts")?.data?.testEntry, true);
+    assert.equal(g.nodes.find((n) => n.name === "src/use.ts")?.data?.testEntry, false);
     assert.deepEqual(g.nodes.find((n) => n.name === "src/use.ts")?.data?.external, ["node:fs", "react"]);
     // Overloads: one entity, implementation only.
     assert.equal(g.nodes.filter((n) => n.data?.qname === "over").length, 1);
@@ -378,6 +381,22 @@ describe("buildIndex: less common constructs", () => {
 });
 
 describe("helpers", () => {
+  test("isTestEntry: only *.test.* / *.spec.* and __tests__/ files run", () => {
+    for (const p of ["a.test.tsx", "x/b.spec.js", "src/__tests__/a.ts"]) assert.ok(isTestEntry(p), p);
+    for (const p of ["test/a.ts", "test/helpers.ts", "e2e/flow.ts", "src/a.ts"]) assert.ok(!isTestEntry(p), p);
+  });
+
+  test("without any *.test.* file every test file is an entry", (t) => {
+    const repo = tempDir(t);
+    writeFiles(repo, { "src/a.js": "exports.a = 1;\n", "test/foo.js": "require('../src/a');\n", "test/h.js": "" });
+    const g = buildIndex(repo, "fixture");
+    const flag = (n: string) => g.nodes.find((x) => x.name === n)?.data;
+    assert.deepEqual(
+      [flag("test/foo.js")?.testEntry, flag("test/h.js")?.testEntry, flag("src/a.js")?.testEntry],
+      [true, true, false],
+    );
+  });
+
   test("isTestPath", () => {
     for (const p of ["test/a.ts", "src/__tests__/a.ts", "a.test.tsx", "x/b.spec.js", "e2e/flow.ts"])
       assert.ok(isTestPath(p), p);

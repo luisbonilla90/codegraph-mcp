@@ -31,8 +31,12 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   `edges.sideEffects` first, then run `testsToRun`.
 - **Ad-hoc questions** (cycles, hotspots, largest functions): `cypher_read` (LadybugDB Cypher: one `CodeNode`
   table, filter on `kind`; `startLine`/`endLine`).
-- The graph covers JS/TS only. Calls through untyped values or into libraries are not edges, so treat
-  "no dependents" as "none found", not proof.
+- The graph covers JS/TS and Python (`.py`). Calls through untyped values or into libraries are not edges, so treat
+  "no dependents" as "none found", not proof. Python v1 has no type inference (`x.m()`, `self.a.m()` and calls on
+  parameters are unresolved), does not follow re-exports through `__init__.py`, skips calls in default arguments and
+  class-base expressions, resolves imports only from the repo root and `src/` (other roots, e.g. `src/python/`, show
+  up as external), does not bind `__all__` or star-import names, skips `.pyi` and ignores dynamic calls. Test files:
+  `test_*.py` and `*_test.py` are entries for `tests_for`; `conftest.py` and helpers are not.
 ```
 
 ## Useful Cypher (`cypher_read`)
@@ -51,6 +55,22 @@ RETURN properties(nodes(p), 'file') AS cycle LIMIT 10
 MATCH (n:CodeNode) WHERE n.repo = $repo AND n.fanIn IS NOT NULL
 RETURN n.file AS file, n.qname AS qname, n.fanIn AS fanIn ORDER BY fanIn DESC LIMIT 15
 
+// Dead-code candidates: no inheritance edge in, and no call/reference from non-test code
+MATCH (n:CodeNode)
+WHERE n.repo = $repo AND n.kind IN ['Function', 'Method', 'Class', 'Interface', 'Type', 'Enum'] AND n.isTest = false
+  AND NOT EXISTS { MATCH (:CodeNode)-[:EXTENDS|IMPLEMENTS]->(n) }
+  AND NOT EXISTS { MATCH (c:CodeNode)-[:CALLS|REFERENCES]->(n) WHERE c.isTest = false }
+RETURN n.file AS file, n.qname AS qname, n.kind AS kind, n.exported AS exported ORDER BY file, qname LIMIT 50
+
 // Schema
 CALL show_tables() RETURN name
 ```
+
+Caveats when reading these metrics:
+
+- `fanIn`/`fanOut` count only calls and references, not inheritance: an interface that is only extended or
+  implemented (e.g. `GraphWriter`) has `fanIn` 0. That is why the dead-code query checks `EXTENDS`/`IMPLEMENTS`.
+- `fanIn`/`fanOut` exist only on entities; they are `null` on `File` nodes.
+- `fanIn` includes callers from tests, so it overstates how coupled production code is.
+- `CO_CHANGES` needs git history: with few commits it carries no signal.
+- The dead-code list is candidates only: exported API, dynamic use and untyped calls are not edges.

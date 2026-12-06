@@ -12,13 +12,19 @@ signals before and during a feature or bugfix. See [`docs/claude-code.md`](docs/
 - Builtin indexer (default, any OS): TypeScript compiler API over JS/TS (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`).
   Calls, references, inheritance, implementations, overrides and imports are resolved through the type checker
   (aliases, barrels, namespaces, `this`/`super`, CommonJS, JSX, tsconfig `paths`), so homonyms resolve correctly.
+- Python v1 (tree-sitter, `.py`): entities (Function/Class/Method), imports, calls, inheritance and overrides, test flags
+  (`test_*.py`, `*_test.py` are test entries; `conftest.py` and helpers under `tests/` are test files, not entries).
+  Limits: no type inference (`x.m()` and `self.a.m()` stay unresolved); a parameter called as a function is unresolved;
+  re-exports through `__init__.py` are not followed; calls in default arguments and class-base expressions are not
+  collected; import roots are the repo and `src/` only (others, e.g. `src/python/`, become external); names from
+  `__all__` and star imports are not bound; `.pyi` is skipped; dynamic calls (`getattr`, `eval`) are out.
 - Per entity: stable id, range, LOC, cyclomatic complexity, exported flag, fan-in/out. Per file: git churn,
   commits, authors (count only), last change, co-change coupling. No source code is stored anywhere.
 - Graph store behind one port (`src/store.ts`), implemented by LadybugDB (`src/ladybug.ts`); domain queries
   never see the dialect and a contract test suite pins the port for any future adapter. Reloaded per repo when the
   working tree changes (stat + HEAD check before each query, lock file across processes). The JSON index stays
   the source of truth.
-- Optional external `graph` binary (macOS arm64, `CODEGRAPH_INDEXER=binary`) for Python/Rust, as upstream.
+- Optional external `graph` binary (macOS arm64, `CODEGRAPH_INDEXER=binary`) for Rust, as upstream (Python is covered by the builtin indexer).
 
 ## Tools
 
@@ -104,7 +110,7 @@ CODEGRAPH_INDEXER=binary node dist/index.js /path/to/repo
 | `CODEGRAPH_BINARY_SHA256`    | pinned hash of upstream v0.1.0                                                                                          | Only change if you built/verified your own binary                 |
 | `CODEGRAPH_SANDBOX`          | `1` on macOS                                                                                                            | Set `0` to disable `sandbox-exec`                                 |
 | `CODEGRAPH_INDEX_TIMEOUT_MS` | `600000`                                                                                                                | Kill the indexer after this many ms                               |
-| `CODEGRAPH_INDEXER`          | `builtin`                                                                                                               | `builtin` (TS compiler, JS/TS) or `binary` (external `graph`)     |
+| `CODEGRAPH_INDEXER`          | `builtin`                                                                                                               | `builtin` (TS compiler + Python) or `binary` (external `graph`)     |
 | `CODEGRAPH_REPO_ID`          | directory basename                                                                                                      | Logical repo id; part of every node id and the store's `repo` key |
 | `CODEGRAPH_BACKEND`          | `ladybug`                                                                                                               | `ladybug` or `none` (JSON index only, graph tools disabled)       |
 | `CODEGRAPH_LADYBUG_DIR`      | `$CODEGRAPH_HOME/ladybug`                                                                                               | LadybugDB files (one per repo)                                    |

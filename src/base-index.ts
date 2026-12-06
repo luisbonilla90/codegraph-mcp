@@ -3,12 +3,17 @@ import { join } from "node:path";
 import ts from "typescript";
 import { BaseError } from "./base.ts";
 import { type Config, repoHash } from "./config.ts";
+import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { type TreeEntry, gitBlobSha, listTree, readBlobs } from "./git.ts";
-import { writeFileAtomic } from "./indexer.ts";
-import { type Logger, NOOP_LOGGER } from "./logger.ts";
-import { logEvent } from "./stores.ts";
-import { withLock } from "./sync.ts";
-import { type BuiltinGraph, GENERATOR, type IndexFs, type IndexInput, buildIndexFrom } from "./ts-indexer.ts";
+import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
+import {
+  type BuiltinGraph,
+  GENERATOR,
+  type IndexFs,
+  type IndexInput,
+  buildIndexFrom,
+  prepareIndex,
+} from "./ts-indexer.ts";
 import {
   MAX_FILE_BYTES,
   type Skipped,
@@ -253,7 +258,9 @@ export async function ensureBaseIndex(
     const read = (blobSha: string): Buffer | undefined =>
       loaded.get(blobSha) ?? readBlobs(config.directory, [blobSha], LAZY_BLOB_BYTES).get(blobSha);
 
-    const graph = buildIndexFrom(config.directory, config.repoId, treeInput(config.directory, entries, read));
+    const input = treeInput(config.directory, entries, read);
+    await prepareIndex(input);
+    const graph = buildIndexFrom(config.directory, config.repoId, input);
     writeFileAtomic(path, JSON.stringify(graph));
     gcBaseIndexes(config, DEFAULT_KEEP);
     const ms = Date.now() - t0;

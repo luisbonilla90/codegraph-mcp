@@ -13,7 +13,7 @@ class ScriptedReader implements GraphReader, RawQueryPort {
   opts: {
     target: EntityRow;
     dependents: EntityRow[];
-    importers?: { file: string; isTest: boolean }[];
+    importers?: { file: string; isTest: boolean; testEntry: boolean }[];
     commits?: number;
     coupling?: { file: string; coChanges: number }[];
     byName?: EntityRow[];
@@ -81,6 +81,32 @@ const dep = (i: number, module: string, isTest = false): EntityRow => ({
   qname: `g${i}`,
   module,
   isTest,
+  testEntry: isTest,
+});
+
+describe("test lists", () => {
+  test("a reached helper expands to the entries importing it, up to 3 hops", async () => {
+    const helper = { ...dep(1, "test", true), file: "test/helpers.ts", testEntry: false };
+    class Chain extends ScriptedReader {
+      async importersOf(_r: string, files: string[]) {
+        const rows: Record<string, { file: string; isTest: boolean; testEntry: boolean }[]> = {
+          "test/helpers.ts": [
+            { file: "src/x.ts", isTest: false, testEntry: false },
+            { file: "test/h2.ts", isTest: true, testEntry: false },
+          ],
+          "test/h2.ts": [
+            { file: "test/h2.ts", isTest: true, testEntry: false },
+            { file: "a.test.ts", isTest: true, testEntry: true },
+          ],
+        };
+        return files.flatMap((f) => rows[f] ?? []);
+      }
+    }
+    const g = new Chain({ target, dependents: [helper, dep(2, "test", true)] });
+    const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "f" }]);
+    assert.deepEqual(r.tests, ["a.test.ts", "test/t2.ts"]);
+    assert.equal(r.summary.testFiles, 2);
+  });
 });
 
 describe("estimateChange heuristic", () => {
@@ -120,7 +146,7 @@ describe("estimateChange heuristic", () => {
     const few = new ScriptedReader({
       target: { ...target, cc: 1, exported: false },
       dependents: [dep(1, "src/core"), dep(2, "src/core"), dep(3, "src/core"), dep(4, "test", true)],
-      importers: [{ file: "src/core/b.ts", isTest: false }],
+      importers: [{ file: "src/core/b.ts", isTest: false, testEntry: false }],
     });
     const f = await estimateChange(few, "r", [{ path: "src/core/a.ts", name: "f" }]);
     assert.deepEqual(f.reasons, ["5 dependent files (3-5)"]);
@@ -166,8 +192,8 @@ describe("estimateChange heuristic", () => {
       target: sparse,
       dependents: [],
       importers: [
-        { file: "src/x.ts", isTest: false },
-        { file: "src/x.ts", isTest: false },
+        { file: "src/x.ts", isTest: false, testEntry: false },
+        { file: "src/x.ts", isTest: false, testEntry: false },
       ],
     });
     const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "n" }]);
@@ -213,6 +239,6 @@ describe("cypherRead and store identity", () => {
 
   test("storeKey identifies the target and the projection version", () => {
     assert.equal(storeKey(undefined), null);
-    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p1");
+    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p2");
   });
 });
