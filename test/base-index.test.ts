@@ -26,8 +26,8 @@ import {
 import { type Config, resolveConfig } from "../src/config.ts";
 import { type TreeEntry, listTree } from "../src/git.ts";
 import type { LogFields, Logger } from "../src/logger.ts";
-import { type BuiltinGraph, GENERATOR, buildIndex } from "../src/ts-indexer.ts";
-import { MAX_FILE_BYTES } from "../src/walk.ts";
+import { type BuiltinGraph, GENERATOR, buildIndex, prepareIndex } from "../src/ts-indexer.ts";
+import { MAX_FILE_BYTES, walkSources } from "../src/walk.ts";
 import { fileMode, gitRepo, gitShim, tempDir, writeFiles } from "./helpers.ts";
 
 type T = Parameters<typeof tempDir>[0];
@@ -70,6 +70,15 @@ function setup(t: T, files: Record<string, string> = FILES) {
   return { repo, config, head, home };
 }
 
+/** A clean checkout of HEAD in a temp dir, to compare the base index with the normal indexer. */
+async function headTree(repo: ReturnType<typeof gitRepo>, t: T): Promise<string> {
+  const dir = tempDir(t, "codegraph-checkout-");
+  const files = repo.git("ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(Boolean);
+  writeFiles(dir, Object.fromEntries(files.map((f) => [f, repo.git("show", `HEAD:${f}`)])));
+  await prepareIndex(walkSources(dir, false));
+  return dir;
+}
+
 const noMs = (g: BuiltinGraph) => ({ ...g, stats: { ...g.stats, ms: 0 } });
 
 function recorder() {
@@ -97,6 +106,35 @@ describe("ensureBaseIndex", () => {
       JSON.stringify(got.graph).includes("export function"),
       false,
       "source text must not be stored in the index",
+    );
+  });
+
+  test("a commit with .py files deep-equals the work-tree index, built from git objects", async (t) => {
+    const { repo, config, head } = setup(t, {
+      "app/__init__.py": "",
+      "app/core.py": "import os\nfrom . import util\n\nclass A:\n    def m(self):\n        pass\n",
+      "app/util.py": "def u(): pass\n",
+      "web/x.ts": "export const x = 1;\n",
+      "app/stub.pyi": "def u() -> None: ...\n",
+    });
+    // the work tree changes after the commit; the base index must not see it
+    writeFileSync(join(repo.root, "app/core.py"), "def changed(): pass\n");
+    const got = await ensureBaseIndex(config, head);
+    const expected = buildIndex(await headTree(repo, t), config.repoId);
+    assert.equal(got.graph.stats.entities, 3);
+    assert.deepEqual(
+      got.graph.nodes.filter((n) => n.type === "File").map((n) => n.name),
+      ["web/x.ts", "app/__init__.py", "app/core.py", "app/util.py"],
+    );
+    assert.deepEqual(got.graph.stats.skipped, [{ rel: "app/stub.pyi", reason: "declaration" }]);
+    assert.deepEqual(
+      noMs(got.graph).nodes.map((n) => ({ ...n, path: undefined })),
+      noMs(expected).nodes.map((n) => ({ ...n, path: undefined })),
+    );
+    assert.equal(
+      got.graph.links.filter((l) => l.type === "Import").length,
+      1,
+      "core.py imports util.py; os is external",
     );
   });
 

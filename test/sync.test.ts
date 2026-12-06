@@ -60,3 +60,21 @@ describe("ensureFresh recheck", () => {
     assert.deepEqual([r.status, r.reason], ["reindexed", "files changed"]);
   });
 });
+
+describe("ensureFresh with python", () => {
+  test("a .py repo indexes, and editing a .py reindexes with reason files changed", async (t) => {
+    const repo = gitRepo(t, { "a.py": "def a(): pass\n" });
+    const config = resolveConfig(
+      repo.root,
+      { CODEGRAPH_HOME: tempDir(t), CODEGRAPH_REPO_ID: "py1", CODEGRAPH_BACKEND: "none", CODEGRAPH_INDEXER: "builtin" },
+      process.platform,
+      os.homedir(),
+    );
+    resetFreshness();
+    assert.equal((await ensureFresh(config)).status, "reindexed");
+    assert.equal((await ensureFresh(config, { recheck: true })).status, "fresh");
+    writeFiles(repo.root, { "a.py": "def a(): pass\n\n\ndef b(): pass\n" });
+    const r = await ensureFresh(config, { recheck: true });
+    assert.deepEqual([r.status, r.reason], ["reindexed", "files changed"]);
+  });
+});

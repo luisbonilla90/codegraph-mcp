@@ -7,7 +7,7 @@ import { gitEnv } from "./git.ts";
 // directories skipped, symlinks only when they resolve inside the repo and outside dot
 // directories, cycles cut) plus dependency/build directories and a per-file size cap.
 
-export const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
+export const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".pyi"]);
 
 export const EXCLUDED_DIRECTORIES = new Set([
   "node_modules",
@@ -23,6 +23,11 @@ export const EXCLUDED_DIRECTORIES = new Set([
   "site-packages",
   "vendor",
 ]);
+
+/** Directory names never indexed: listed ones, dot directories and Python `*.egg-info`. */
+export function isExcludedDirectory(name: string): boolean {
+  return name.startsWith(".") || EXCLUDED_DIRECTORIES.has(name) || name.endsWith(".egg-info");
+}
 
 export const MAX_FILE_BYTES = 1024 * 1024;
 /** A line this long in the first bytes of a file marks it as bundled/minified output. */
@@ -110,7 +115,7 @@ function isInsideRoot(rootReal: string, real: string, isDirectory: boolean): boo
   if (rel === ".." || rel.startsWith(`..${sep}`)) return false;
   const parts = rel.split(sep);
   const directories = isDirectory ? parts : parts.slice(0, -1);
-  return !directories.some((part) => part.startsWith(".") || EXCLUDED_DIRECTORIES.has(part));
+  return !directories.some(isExcludedDirectory);
 }
 
 export function isSourceFile(name: string): boolean {
@@ -122,14 +127,8 @@ export type PathClass = "ok" | "not-source" | "excluded-dir" | "declaration" | "
 /** Name-only verdict for a repo-relative "/" path; size and content are checked separately. */
 export function classifyPath(rel: string): PathClass {
   if (!isSourceFile(rel)) return "not-source";
-  if (
-    rel
-      .split("/")
-      .slice(0, -1)
-      .some((p) => p.startsWith(".") || EXCLUDED_DIRECTORIES.has(p))
-  )
-    return "excluded-dir";
-  if (/\.d\.[cm]?ts$/i.test(rel)) return "declaration";
+  if (rel.split("/").slice(0, -1).some(isExcludedDirectory)) return "excluded-dir";
+  if (/\.d\.[cm]?ts$/i.test(rel) || /\.pyi$/i.test(rel)) return "declaration";
   if (/\.min\.[cm]?js$/i.test(rel)) return "minified";
   return "ok";
 }
@@ -213,7 +212,7 @@ export function walkSources(root: string, useGit = true): WalkResult {
       }
 
       if (isDirectory) {
-        if (entry.name.startsWith(".") || EXCLUDED_DIRECTORIES.has(entry.name)) continue;
+        if (isExcludedDirectory(entry.name)) continue;
         const realDir = realpathSync(real);
         if (ancestors.has(realDir)) continue; // cycle
         walk(realDir, rel, new Set(ancestors).add(realDir));

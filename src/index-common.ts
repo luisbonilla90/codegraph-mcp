@@ -27,7 +27,9 @@ export type IndexStats = {
 
 export type BuiltinGraph = Graph & { path: string; repo: string; generator: string; stats: IndexStats };
 
-const TEST_FILE = /(^|\/)(__tests__|__test__|tests?|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$/i;
+const TEST_FILE =
+  /(^|\/)(__tests__|__test__|tests?|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/i;
+const TEST_ENTRY_PY = /(^|\/)(test_[^/]*|[^/]*_test)\.py$/i;
 const TEST_ENTRY_JS = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/i;
 
 export function stableId(...parts: string[]): string {
@@ -43,6 +45,7 @@ export function isTestPath(rel: string): boolean {
  * Other languages add their own rule here.
  */
 export function isTestEntry(rel: string): boolean {
+  if (/\.py$/i.test(rel)) return TEST_ENTRY_PY.test(rel);
   return TEST_ENTRY_JS.test(rel);
 }
 

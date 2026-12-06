@@ -72,7 +72,7 @@ describe("sync events", () => {
     assert.deepEqual(names(rec), ["index.build", "store.open", "store.reload", "sync"]);
     const [build, open, reload, sync] = rec.records;
     assert.equal(build.level, "info");
-    assert.equal(build.fields.files, 1);
+    assert.equal(build.fields.files, 2);
     assert.equal(typeof build.fields.entities, "number");
     assert.equal(typeof build.fields.ms, "number");
     assert.ok((build.fields.rssMB as number) > 0);
@@ -140,7 +140,7 @@ describe("sync events", () => {
       { ...defaultSyncDeps, logger: throwing, store: (c) => openStore(c, throwing) },
     );
     assert.equal(r.status, "reindexed");
-    assert.equal(r.files, 1);
+    assert.equal(r.files, 2);
   });
 });
 

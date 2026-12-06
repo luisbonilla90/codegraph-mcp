@@ -66,6 +66,25 @@ describe("walkSources", () => {
     assert.equal(walkSources(root).source, "fs");
   });
 
+  test("python: .py indexed, .pyi is a declaration, *.egg-info and venv directories excluded", (t) => {
+    const root = tempDir(t);
+    writeFiles(root, {
+      "pkg/a.py": "x = 1\n",
+      "pkg/a.pyi": "x: int\n",
+      "pkg.egg-info/gen.py": "x = 1\n",
+      "venv/lib/b.py": "x = 1\n",
+      ".venv/c.py": "x = 1\n",
+    });
+    const r = walkSources(root, false);
+    assert.deepEqual(
+      r.files.map((f) => f.rel),
+      ["pkg/a.py"],
+    );
+    assert.deepEqual(r.skipped, [{ rel: "pkg/a.pyi", reason: "declaration" }]);
+    assert.equal(classifyPath("pkg/a.pyi"), "declaration");
+    assert.equal(classifyPath("pkg.egg-info/gen.py"), "excluded-dir");
+  });
+
   test("symlinks: inside followed once, outside and cycles skipped", (t) => {
     const base = tempDir(t);
     const root = join(base, "repo");

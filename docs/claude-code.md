@@ -31,8 +31,12 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   `edges.sideEffects` first, then run `testsToRun`.
 - **Ad-hoc questions** (cycles, hotspots, largest functions): `cypher_read` (LadybugDB Cypher: one `CodeNode`
   table, filter on `kind`; `startLine`/`endLine`).
-- The graph covers JS/TS only. Calls through untyped values or into libraries are not edges, so treat
-  "no dependents" as "none found", not proof.
+- The graph covers JS/TS and Python (`.py`). Calls through untyped values or into libraries are not edges, so treat
+  "no dependents" as "none found", not proof. Python v1 has no type inference (`x.m()`, `self.a.m()` and calls on
+  parameters are unresolved), does not follow re-exports through `__init__.py`, skips calls in default arguments and
+  class-base expressions, resolves imports only from the repo root and `src/` (other roots, e.g. `src/python/`, show
+  up as external), does not bind `__all__` or star-import names, skips `.pyi` and ignores dynamic calls. Test files:
+  `test_*.py` and `*_test.py` are entries for `tests_for`; `conftest.py` and helpers are not.
 ```
 
 ## Useful Cypher (`cypher_read`)
