@@ -29,6 +29,7 @@ done
 
 cd "$PROJECT"
 claude mcp remove --scope project codegraph >/dev/null 2>&1 || true
-claude mcp add --scope project ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} codegraph -- "$NODE" "$DIST" "$PROJECT"
+# The server name goes before -e: `--env <env...>` is variadic and would swallow it.
+claude mcp add --scope project codegraph ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} -- "$NODE" "$DIST" "$PROJECT"
 "$NODE" "$DIST" --sync "$PROJECT"
 echo "Registered. Add the snippet from $HERE/docs/claude-code.md to $PROJECT/CLAUDE.md."
