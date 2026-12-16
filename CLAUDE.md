@@ -39,5 +39,5 @@ logic over the port, no Cypher) · sync (freshness, lock) · logger (JSON Lines 
 
 ## Code graph (MCP server `codegraph`)
 
-This repo is registered with its own server (`.mcp.json`). When planning a change call `estimate_change`;
+This repo can be registered with its own server (`scripts/claude-register`; `.mcp.json` is local, not versioned). When planning a change call `estimate_change`;
 before editing shared code call `impact`; run the tests from `tests_for` first. Signals beat the S/M/L/XL size.

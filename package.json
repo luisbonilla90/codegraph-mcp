@@ -1,5 +1,5 @@
 {
-  "name": "@cartographai/mcp-server-codegraph",
+  "name": "@luisbonilla90/mcp-server-codegraph",
   "version": "0.2.0-hardened.1",
   "description": "MCP server + embedded graph store (LadybugDB) of a codebase graph (hardened: no network, no source code stored)",
   "license": "MIT",

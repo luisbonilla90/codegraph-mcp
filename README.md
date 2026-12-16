@@ -1,6 +1,8 @@
 # mcp-server-codegraph (hardened fork)
 
-> Fork of [CartographAI/mcp-server-codegraph](https://github.com/CartographAI/mcp-server-codegraph) focused on keeping your code private.
+> Fork of [CartographAI/mcp-server-codegraph](https://github.com/CartographAI/mcp-server-codegraph), originally created by
+> Vivek Kalyan / Cartograph, focused on keeping your code private. Independent project, not affiliated with them. MIT
+> licensed: see [`LICENSE`](LICENSE).
 
 A [Model Context Protocol](https://github.com/modelcontextprotocol) server that indexes a codebase into a graph and
 projects it into an embedded graph database — **LadybugDB** (the maintained fork of Kùzu; no server, no
