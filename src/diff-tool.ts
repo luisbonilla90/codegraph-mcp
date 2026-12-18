@@ -1,5 +1,6 @@
 import { ensureBaseIndex, workTreeDirty } from "./base-index.ts";
 import { resolveBase } from "./base.ts";
+import { byCodeUnit } from "./compare.ts";
 import { type Config, indexPathFor } from "./config.ts";
 import { type GraphDiff, diffGraphs } from "./diff.ts";
 import { loadGraph } from "./graph.ts";
@@ -54,7 +55,7 @@ export async function diffVsBase(
   let testsToRun: string[] | undefined;
   let testsCapped = false;
   if (config.store) {
-    const changed = [...diff.changedFiles.added, ...diff.changedFiles.modified].sort();
+    const changed = [...diff.changedFiles.added, ...diff.changedFiles.modified].sort(byCodeUnit);
     const targetsCapped = changed.length > MAX_TEST_TARGETS;
     testsCapped = targetsCapped;
     if (targetsCapped) {

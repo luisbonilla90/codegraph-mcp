@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { byCodeUnit } from "./compare.ts";
 
 // Change history signals for files, from `git log` run locally (never fetches). Author
 // identities are reduced to counts: no names or emails leave this module.
@@ -54,7 +55,7 @@ const GIT_CONFIG_ARGS = ["-c", "protocol.allow=never"];
 export function runGit(directory: string, args: string[]): Promise<string | undefined> {
   return new Promise((resolve) => {
     execFile(
-      "git",
+      "git", // NOSONAR(S4036): the user's own git, found on PATH
       ["-C", directory, ...GIT_CONFIG_ARGS, ...args],
       { env: gitEnv(), maxBuffer: 256 * 1024 * 1024, timeout: 120_000 },
       (error, stdout) => resolve(error ? undefined : stdout),
@@ -69,7 +70,7 @@ export function runGitSync(
   o: { input?: Buffer; maxBuffer?: number } = {},
 ): Buffer | undefined {
   try {
-    return execFileSync("git", ["-C", directory, ...GIT_CONFIG_ARGS, ...args], {
+    return execFileSync(/* NOSONAR: user's git */ "git", ["-C", directory, ...GIT_CONFIG_ARGS, ...args], {
       env: gitEnv(),
       input: o.input,
       maxBuffer: o.maxBuffer ?? 256 * 1024 * 1024,
@@ -161,7 +162,7 @@ export function parseLog(output: string, keep: (path: string) => boolean): Omit<
 
   const flush = () => {
     if (commitFiles.length >= 2 && commitFiles.length <= MAX_FILES_PER_COMMIT_FOR_COUPLING) {
-      const sorted = [...new Set(commitFiles)].sort();
+      const sorted = [...new Set(commitFiles)].sort(byCodeUnit);
       for (let i = 0; i < sorted.length; i++) {
         for (let j = i + 1; j < sorted.length; j++) {
           const key = `${sorted[i]}\u0000${sorted[j]}`;

@@ -87,10 +87,27 @@ function buildGraph() {
     const lines = readFileSync(full, "utf-8").split("\n");
     const entities = [];
     lines.forEach((line, i) => {
-      const m = line.match(/^\s*(def|function|fn|class|struct|trait|import)\s+(\w+)(?:\s*\(\s*(\w+)\s*\)|\s+extends\s+(\w+))?/);
+      const m = line.match(
+        /^\s*(def|function|fn|class|struct|trait|import)\s+(\w+)(?:\s*\(\s*(\w+)\s*\)|\s+extends\s+(\w+))?/,
+      );
       if (!m) return;
-      const type = { def: "Function", function: "Function", fn: "Function", class: "Class", struct: "Class", trait: "Interface", import: "Import" }[m[1]];
-      const node = { id: id("entity"), name: m[2], type, file_id: file.id, parent_id: file.id, data: { children: [], start: i, end: i } };
+      const type = {
+        def: "Function",
+        function: "Function",
+        fn: "Function",
+        class: "Class",
+        struct: "Class",
+        trait: "Interface",
+        import: "Import",
+      }[m[1]];
+      const node = {
+        id: id("entity"),
+        name: m[2],
+        type,
+        file_id: file.id,
+        parent_id: file.id,
+        data: { children: [], start: i, end: i },
+      };
       nodes.push(node);
       file.data.children.push(node.id);
       entities.push({ node, line, base: m[3] ?? m[4] });
@@ -98,7 +115,13 @@ function buildGraph() {
     for (const { node, line, base } of entities) {
       if (base) {
         const target = entities.find((e) => e.node.name === base);
-        if (target) links.push({ source_id: node.id, target_id: target.node.id, type: "Inheritance", data: { inheritance: base } });
+        if (target)
+          links.push({
+            source_id: node.id,
+            target_id: target.node.id,
+            type: "Inheritance",
+            data: { inheritance: base },
+          });
       }
       const body = line.replace(/^\s*\w+\s+\w+/, "");
       for (const other of entities) {

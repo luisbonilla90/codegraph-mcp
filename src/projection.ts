@@ -64,7 +64,8 @@ export function relType(type: string | undefined): string {
   const s = String(type ?? "")
     .replace(/(?<=[a-z0-9])(?=[A-Z])/g, "_")
     .replace(/[^0-9A-Za-z_]/g, "_")
-    .replace(/^_+|_+$/g, "")
+    .replace(/^_+/, "")
+    .replace(/(?<!_)_+$/, "")
     .toUpperCase();
   if (!s) return "RELATED_TO";
   return /^\d/.test(s) ? `_${s}` : s;

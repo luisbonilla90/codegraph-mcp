@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } fr
 import { join } from "node:path";
 import ts from "typescript";
 import { BaseError } from "./base.ts";
+import { byCodeUnit } from "./compare.ts";
 import { type Config, repoHash } from "./config.ts";
 import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { type TreeEntry, gitBlobSha, listTree, readBlobs } from "./git.ts";
@@ -141,7 +142,7 @@ function treeFs(root: string, blobs: Map<string, TreeEntry>, read: (sha: string)
       if (rel === undefined) return ts.sys.getDirectories(p);
       const names = new Set(dirs.get(rel));
       if (ts.sys.directoryExists(join(p, "node_modules"))) names.add("node_modules");
-      return [...names].sort();
+      return [...names].sort(byCodeUnit);
     },
     realpath: (p) => p,
   };
@@ -181,6 +182,8 @@ function readCache(config: Config, path: string): BuiltinGraph | undefined {
   }
 }
 
+const DEFAULT_LIMITS = { maxTotal: MAX_TOTAL_BYTES, chunkBytes: CHUNK_BYTES };
+
 /**
  * Contents of the source blobs of `wanted`, read in cat-file batches of at most `chunkBytes`.
  * Fails fast (no per-file fallback) when the total exceeds `maxTotal` or a blob cannot be read.
@@ -188,7 +191,7 @@ function readCache(config: Config, path: string): BuiltinGraph | undefined {
 export function readSourceBlobs(
   directory: string,
   wanted: TreeEntry[],
-  limits: { maxTotal: number; chunkBytes: number } = { maxTotal: MAX_TOTAL_BYTES, chunkBytes: CHUNK_BYTES },
+  limits: { maxTotal: number; chunkBytes: number } = DEFAULT_LIMITS,
 ): Map<string, Buffer> {
   const total = wanted.reduce((sum, e) => sum + e.size, 0);
   if (total > limits.maxTotal) {
@@ -292,7 +295,7 @@ export function gcBaseIndexes(config: Config, keep = DEFAULT_KEEP): string[] {
   aged.sort((a, b) => b.mtime - a.mtime || (a.path < b.path ? -1 : 1));
   const removed = aged.slice(keep).map((a) => a.path);
   for (const p of removed) rmSync(p, { force: true });
-  return removed.sort();
+  return removed.sort(byCodeUnit);
 }
 
 /**

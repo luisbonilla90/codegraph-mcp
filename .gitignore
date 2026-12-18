@@ -177,3 +177,7 @@ dist
 # codegraph artefacts (never commit)
 index.json
 bin/
+
+# local SonarQube
+.sonar/
+.scannerwork/

@@ -294,8 +294,10 @@ describe("createFileLogger", () => {
         throw new Error("nope");
       },
     });
-    log.event("info", "x");
-    log.close();
+    assert.doesNotThrow(() => {
+      log.event("info", "x");
+      log.close();
+    });
   });
 
   test("default warn writes one line to stderr", (t) => {

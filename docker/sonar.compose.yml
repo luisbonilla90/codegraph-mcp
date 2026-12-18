@@ -1,0 +1,18 @@
+# Local, throwaway SonarQube for technical-debt analysis. Bound to loopback only.
+name: codegraph-sonar
+services:
+  sonarqube:
+    image: sonarqube:community
+    ports:
+      - "127.0.0.1:9000:9000"
+    environment:
+      SONAR_TELEMETRY_ENABLE: "false"
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    volumes:
+      - data:/opt/sonarqube/data
+      - extensions:/opt/sonarqube/extensions
+      - logs:/opt/sonarqube/logs
+volumes:
+  data:
+  extensions:
+  logs:

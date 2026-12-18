@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import lbug from "@ladybugdb/core";
+import { byCodeUnit } from "./compare.ts";
 import { CORE_REL_TYPES, type Projection, type Row, chunks, groupBy, isScalar } from "./projection.ts";
 import { assertSafeReadQuery } from "./query-guard.ts";
 import {
@@ -180,7 +181,7 @@ export class LadybugStore implements GraphStore {
     const next = prev.then(fn, fn);
     const settled = next.catch(() => undefined);
     this.queues.set(repo, settled);
-    settled.then(() => {
+    void settled.then(() => {
       if (this.queues.get(repo) === settled) this.queues.delete(repo);
     });
     return next;
@@ -425,7 +426,7 @@ export class LadybugStore implements GraphStore {
   }
 
   private async load(conn: Conn, p: Projection): Promise<void> {
-    const relTypes = [...new Set([...CORE_REL_TYPES, ...p.rels.map((r) => r.type)])].sort();
+    const relTypes = [...new Set([...CORE_REL_TYPES, ...p.rels.map((r) => r.type)])].sort(byCodeUnit);
     await run(conn, `CREATE NODE TABLE CodeNode(${ddlColumns(NODE_COLUMNS)}, extra STRING, PRIMARY KEY (id))`);
     await run(
       conn,

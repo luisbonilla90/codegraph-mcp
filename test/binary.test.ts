@@ -17,12 +17,12 @@ function makeBinary(dir: string, content = "binary", mode = 0o755): string {
 
 test("accepts a matching, non-writable regular file", (t) => {
   const path = makeBinary(tempDir(t));
-  verifyBinary(path, sha("binary"));
+  assert.doesNotThrow(() => verifyBinary(path, sha("binary")));
 });
 
 test("hash comparison is case-insensitive", (t) => {
   const path = makeBinary(tempDir(t));
-  verifyBinary(path, sha("binary").toUpperCase());
+  assert.doesNotThrow(() => verifyBinary(path, sha("binary").toUpperCase()));
 });
 
 test("missing binary points at the installer", (t) => {
@@ -60,5 +60,5 @@ test("a symlink to a valid binary is followed and verified", (t) => {
   const real = makeBinary(dir);
   const link = join(dir, "link");
   symlinkSync(real, link);
-  verifyBinary(link, sha("binary"));
+  assert.doesNotThrow(() => verifyBinary(link, sha("binary")));
 });

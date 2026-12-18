@@ -66,7 +66,7 @@ const rejected: [string, RegExp][] = [
 ];
 
 describe("cypher_read guard", () => {
-  for (const q of allowed) test(`allows: ${q}`, () => assertSafeReadQuery(q));
+  for (const q of allowed) test(`allows: ${q}`, () => assert.doesNotThrow(() => assertSafeReadQuery(q)));
   for (const [q, re] of rejected) {
     test(`rejects: ${q}`, () =>
       assert.throws(

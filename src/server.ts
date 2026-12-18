@@ -1,5 +1,5 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { CallToolRequestSchema, ListToolsRequestSchema, ToolSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { BaseError } from "./base.ts";
@@ -65,8 +65,7 @@ const DiffArgsSchema = z.object({
   maxItems: z.number().int().min(1).max(500).optional().describe("cap per list (default 50, max 500)"),
 });
 
-const ToolInputSchema = ToolSchema.shape.inputSchema;
-type ToolInput = z.infer<typeof ToolInputSchema>;
+type ToolInput = Tool["inputSchema"];
 
 type ToolCtx = { config: Config; deps: ServerDeps; name: string; meta: ToolMeta };
 type ToolDef = {

@@ -23,7 +23,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { type ShutdownReason, main } from "./cli.ts";
 import { createFileLogger } from "./logger.ts";
 
-main(process.argv.slice(2), {
+void main(process.argv.slice(2), {
   env: process.env,
   platform: process.platform,
   homedir: os.homedir(),

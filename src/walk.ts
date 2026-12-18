@@ -79,7 +79,7 @@ export function looksMinified(path: string): boolean {
 export function gitListFiles(root: string): string[] | undefined {
   try {
     const out = execFileSync(
-      "git",
+      "git", // NOSONAR(S4036): the user's own git, found on PATH
       [
         "-C",
         root,

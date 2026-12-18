@@ -1,6 +1,6 @@
-# mcp-server-codegraph (hardened fork)
+# mcp-server-codegraph (hardened)
 
-> Fork of [CartographAI/mcp-server-codegraph](https://github.com/CartographAI/mcp-server-codegraph), originally created by
+> Derived from [CartographAI/mcp-server-codegraph](https://github.com/CartographAI/mcp-server-codegraph), originally created by
 > Vivek Kalyan / Cartograph, focused on keeping your code private. Independent project, not affiliated with them. MIT
 > licensed: see [`LICENSE`](LICENSE).
 
@@ -53,9 +53,9 @@ Graph tools (need a graph store; each first brings the graph up to date):
 | `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files/entities, new side-effect and introduced edges, broken dependents, tests to run |
 | `cypher_read`     | `query`, `params?`                                                                                                                                                       | read-only Cypher on LadybugDB (guarded, read-only connection, 10 s, 200 rows); `$repo` is bound                                                      |
 
-## Hardened fork: what changed
+## Hardened: what changed
 
-| Upstream                                                            | This fork                                                                                                                                                                                                         |
+| Upstream                                                            | This project                                                                                                                                                                                                      |
 | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Downloads `graph` binary from GitHub on **every start**, unverified | **No network at runtime.** Binary installed once via `scripts/install-binary.sh`, SHA-256 verified there **and before every run**                                                                                 |
 | `exec()` with string interpolation (shell injection via paths)      | `execFile()` with argv array, no shell                                                                                                                                                                            |

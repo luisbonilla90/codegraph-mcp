@@ -136,7 +136,10 @@ describe("listFileEntities", () => {
   test("only File nodes match the path (a Folder with the same name does not)", () => {
     const g = sampleGraph();
     g.nodes = g.nodes.filter((n) => n.id !== "fa");
-    assert.throws(() => listFileEntities(g, "a.py"), (e) => e instanceof NotFoundError);
+    assert.throws(
+      () => listFileEntities(g, "a.py"),
+      (e) => e instanceof NotFoundError,
+    );
   });
 
   test("unknown file", () => {

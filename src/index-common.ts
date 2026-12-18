@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
+import { byCodeUnit } from "./compare.ts";
 import type { Graph, GraphLink, GraphNode } from "./graph.ts";
 import type { Skipped } from "./walk.ts";
 
@@ -30,7 +31,7 @@ export type BuiltinGraph = Graph & { path: string; repo: string; generator: stri
 const TEST_FILE =
   /(^|\/)(__tests__|__test__|tests?|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/i;
 const TEST_ENTRY_PY = /(^|\/)(test_[^/]*|[^/]*_test)\.py$/i;
-const TEST_ENTRY_JS = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/i;
+const TEST_ENTRY_JS = /(?:(^|\/)__tests__\/)|(?:\.(test|spec)\.[cm]?[jt]sx?$)/i;
 
 export function stableId(...parts: string[]): string {
   return createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 24);
@@ -191,7 +192,7 @@ export class GraphBuilder {
   /** Lists the external packages a file imports (sorted). */
   setExternal(fileId: string, packages: Set<string>): void {
     const fileNode = this.nodeById.get(fileId);
-    if (fileNode?.data && packages.size > 0) fileNode.data.external = [...packages].sort();
+    if (fileNode?.data && packages.size > 0) fileNode.data.external = [...packages].sort(byCodeUnit);
   }
 
   /** Adds a link, or bumps `count` of an identical one. Self links are dropped except calls. */

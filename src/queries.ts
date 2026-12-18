@@ -1,3 +1,4 @@
+import { byCodeUnit } from "./compare.ts";
 import type { EntityRow, GraphReader, RawQueryPort, Row } from "./store.ts";
 
 // Domain queries behind the MCP tools, written against the GraphReader port (no query
@@ -209,7 +210,7 @@ export async function impact(g: GraphReader, repo: string, targets: Target[], de
         .map((r) => r.module)
         .filter((m): m is string => Boolean(m)),
     ),
-  ].sort();
+  ].sort(byCodeUnit);
   const byFile = groupByFile(dependents);
   const importOnly = imp.filter((i) => !fileSet.has(i.file)).map((i) => i.file);
   return {
@@ -225,7 +226,7 @@ export async function impact(g: GraphReader, repo: string, targets: Target[], de
     },
     byFile: byFile.slice(0, LIST_CAP),
     importerFiles: importOnly.slice(0, LIST_CAP),
-    tests: [...tests].sort().slice(0, LIST_CAP),
+    tests: [...tests].sort(byCodeUnit).slice(0, LIST_CAP),
   };
 }
 
