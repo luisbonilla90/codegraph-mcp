@@ -29,5 +29,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # Known advisories (bundled zod 3, tar via LadybugDB) are listed in SECURITY.md.
-      - run: npm audit --omit=dev --audit-level=critical
+      - run: npm audit --omit=dev --audit-level=high

@@ -1,7 +1,6 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import { BaseError } from "./base.ts";
 import { type Config, indexPathFor } from "./config.ts";
 import { diffVsBase } from "./diff-tool.ts";
@@ -57,7 +56,7 @@ const CypherArgsSchema = z.object({
     .string()
     .min(1)
     .describe("read-only Cypher in the active backend's dialect; $repo is bound to this repository"),
-  params: z.record(z.unknown()).optional(),
+  params: z.record(z.string(), z.unknown()).optional(),
 });
 
 const DiffArgsSchema = z.object({
@@ -66,6 +65,8 @@ const DiffArgsSchema = z.object({
 });
 
 type ToolInput = Tool["inputSchema"];
+
+const toInputSchema = (schema: z.ZodType): ToolInput => z.toJSONSchema(schema, { target: "draft-7" }) as ToolInput;
 
 type ToolCtx = { config: Config; deps: ServerDeps; name: string; meta: ToolMeta };
 type ToolDef = {
@@ -90,7 +91,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "list_file_entities",
     description:
       "Provides a list of all entities within a specified file. Returns a list of entities, including their names, types (e.g., Function, Class, Import), and locations (start and end lines). Use this to explore the contents of a file.",
-    inputSchema: zodToJsonSchema(ListFileEntitiesArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(ListFileEntitiesArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(ListFileEntitiesArgsSchema, name, args);
       await ensureFresh(config, {}, syncDeps(deps));
@@ -101,7 +102,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "list_entity_relationships",
     description:
       "Lists the relationships (Calls, Inheritance, Implementations) of a specify entity. Returns details about the related entities (source and target) and the type of relationship. Use this to understand how an entity interacts with other parts of the code.",
-    inputSchema: zodToJsonSchema(ListEntityRelationshipsArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(ListEntityRelationshipsArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(ListEntityRelationshipsArgsSchema, name, args);
       await ensureFresh(config, {}, syncDeps(deps));
@@ -112,7 +113,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "find_entity",
     description:
       "Code graph: find functions/classes/methods/types by name or qualified name (Class.method) across the repo. Returns file, line range, kind, size (loc), cyclomatic complexity, fan-in/out and whether it is exported. Use instead of grep to locate a symbol.",
-    inputSchema: zodToJsonSchema(FindEntityArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(FindEntityArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(FindEntityArgsSchema, name, args);
       return json(await withGraph(config, deps, (g, repo) => findEntity(g, repo, a.name)));
@@ -122,7 +123,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "impact",
     description:
       "Code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. Call before editing shared code.",
-    inputSchema: zodToJsonSchema(ImpactArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(ImpactArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(ImpactArgsSchema, name, args);
       return json(
@@ -134,7 +135,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "dependencies",
     description:
       "Code graph: what an entity (or file) depends on — callees, referenced types, base classes (transitively), imported files and external packages. Use to understand context before modifying or moving code.",
-    inputSchema: zodToJsonSchema(DependenciesArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(DependenciesArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(DependenciesArgsSchema, name, args);
       return json(
@@ -148,7 +149,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "estimate_change",
     description:
       "Code graph: estimate the size/risk of a change touching the given targets. Returns raw signals (dependents, files, modules crossed, exported API, complexity, test coverage, git churn, hidden co-change coupling), an uncalibrated S/M/L/XL size with reasons, and the tests to run. Call when planning a feature or bugfix.",
-    inputSchema: zodToJsonSchema(EstimateArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(EstimateArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(EstimateArgsSchema, name, args);
       return json(await withGraph(config, deps, (g, repo) => estimateChange(g, repo, a.targets, a.depth ?? 3)));
@@ -158,7 +159,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "tests_for",
     description:
       "Code graph: test files that exercise an entity or file (via calls, references or imports). Use to pick which tests to run after a change.",
-    inputSchema: zodToJsonSchema(TestsForArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(TestsForArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(TestsForArgsSchema, name, args);
       return json(await withGraph(config, deps, (g, repo) => testsFor(g, repo, [{ path: a.path, name: a.name }])));
@@ -168,7 +169,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "cypher_read",
     description:
       "Code graph: run a read-only Cypher query on the embedded LadybugDB graph of this repo (writes, LOAD/COPY/INSTALL, settings and procedures other than show_tables/table_info are rejected; 10 s timeout, 200 rows). $repo is bound to this repo. Nodes: a single :CodeNode table (filter on kind: File/Function/Method/Class/Interface/Type/Enum/Folder) with properties id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, exported, fanIn, fanOut, isTest, testEntry (runnable test file), commits, churn; :CodeRepo {id, path, head}. Relationships: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, OVERRIDES, IMPORTS, CO_CHANGES {count}. Python v1 caveats: no type inference (x.m(), self.a.m() unresolved), no re-exports via __init__, import roots are repo and src/ only. Caveats: fanIn/fanOut count only calls and references (not inheritance), are null on File nodes and fanIn includes test callers; CO_CHANGES needs git history.",
-    inputSchema: zodToJsonSchema(CypherArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(CypherArgsSchema),
     run: async (args, { config, deps, name, meta }) => {
       const a = parse(CypherArgsSchema, name, args);
       Object.assign(meta, hashQuery(a.query));
@@ -181,7 +182,7 @@ const TOOL_TABLE: ToolDef[] = [
     name: "diff_vs_base",
     description:
       "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch). Reports files and entities added/removed, entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run. Entities changed in place ('modified') are not detected yet: only added/removed plus the entities of modified files. The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
-    inputSchema: zodToJsonSchema(DiffArgsSchema) as ToolInput,
+    inputSchema: toInputSchema(DiffArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(DiffArgsSchema, name, args);
       return json(await diffVsBase(config, a, deps));

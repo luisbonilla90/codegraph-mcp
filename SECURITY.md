@@ -16,9 +16,11 @@ passes `assertSafeReadQuery` but writes or reads files) are in scope.
 
 ## Known advisories
 
-`npm audit` reports these; they are not fixed yet:
+`npm audit` reports none. Two fixes rely on `overrides` in `package.json`, because the direct
+dependencies do not accept the fixed versions yet; remove each one when its parent does:
 
-- `zod` 3.x (high): bundled into `dist/`. Fixing it needs a migration to zod 4.
-- `tar` (high): transitive dependency of `@ladybugdb/core` build tooling (`cmake-js`); it is not
-  used at runtime. Needs a major bump upstream.
-- `node-forge` (low): development tooling only.
+- `cmake-js` 9 (brings `tar` 8) under `@ladybugdb/core`. Only used to compile LadybugDB when there is
+  no prebuilt binary, never at runtime; that fallback now needs Node >= 22.22.2.
+- `node-forge` 1.4.5 under `@sonar/scan` (development only).
+
+`overrides` apply to installs of this repository (`npm ci`), not to projects that depend on the package.

@@ -1,5 +1,6 @@
-// `npm run sonar`: starts a local SonarQube, runs the tests with coverage, scans and
+// `npm run sonarQube`: starts a local SonarQube, runs the tests with coverage, scans and
 // writes the technical-debt report to .sonar/report.md. Nothing leaves this machine.
+// Needs Docker: without it, warns and exits 0 before touching anything.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,6 +11,22 @@ const SECRET = ".sonar/admin-password";
 
 const run = (cmd, args, env) => execFileSync(cmd, args, { stdio: "inherit", env: { ...process.env, ...env } });
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Why Docker cannot be used, or undefined when the CLI, its compose plugin and the daemon all answer. */
+function dockerProblem() {
+  const works = (...args) => {
+    try {
+      execFileSync("docker", args, { stdio: "ignore", timeout: 15_000 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!works("--version")) return "Docker is not installed or not in PATH";
+  if (!works("compose", "version")) return "the Docker Compose plugin is not available";
+  if (!works("info")) return "the Docker daemon is not running or not reachable by this user";
+  return undefined;
+}
 
 async function api(path, { password, form, method = form ? "POST" : "GET" } = {}) {
   const res = await fetch(`${HOST}/api/${path}`, {
@@ -116,6 +133,12 @@ async function report(password) {
       .map((i) => `- ${i.severity} ${i.type} \`${where(i)}\` ${i.message} (${i.rule}, ${i.effort ?? "-"})`),
   ];
   writeFileSync(".sonar/report.md", `${lines.join("\n")}\n`);
+}
+
+const problem = dockerProblem();
+if (problem) {
+  console.warn(`WARNING: SonarQube analysis skipped: ${problem}.`);
+  process.exit(0);
 }
 
 mkdirSync(".sonar", { recursive: true, mode: 0o700 });

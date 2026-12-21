@@ -26,8 +26,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "typescript": "5.7.3",
     "web-tree-sitter": "0.25.10",
-    "zod": "3.24.2",
-    "zod-to-json-schema": "3.24.1"
+    "zod": "4.6.7"
   },
   "scripts": {
     "build": "tsup",
@@ -35,7 +34,7 @@
     "pretest": "npm run build",
     "test": "node --test --test-timeout=60000 'test/**/*.test.ts'",
     "test:coverage": "npm run build && node --test --test-timeout=60000 --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-lines=98 --test-coverage-branches=97 --test-coverage-functions=100 'test/**/*.test.ts'",
-    "sonar": "node scripts/sonar.mjs"
+    "sonarQube": "node scripts/sonar.mjs"
   },
   "engines": {
     "node": ">=18"
@@ -47,5 +46,13 @@
   "bugs": {
     "url": "https://github.com/luisbonilla90/codegraph-hardened/issues"
   },
-  "homepage": "https://github.com/luisbonilla90/codegraph-hardened#readme"
+  "homepage": "https://github.com/luisbonilla90/codegraph-hardened#readme",
+  "overrides": {
+    "@ladybugdb/core": {
+      "cmake-js": "9.0.0"
+    },
+    "@sonar/scan": {
+      "node-forge": "1.4.5"
+    }
+  }
 }

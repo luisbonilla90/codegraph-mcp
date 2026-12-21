@@ -9,7 +9,9 @@ npm run typecheck
 npx -y @biomejs/biome@1.9.4 check src test scripts
 ```
 
-Optional static analysis: `npm run sonar` (starts SonarQube in Docker bound to 127.0.0.1:9000).
+Optional static analysis: `npm run sonarQube` (starts SonarQube in Docker bound to 127.0.0.1:9000 and leaves it
+running; without Docker it prints a warning and exits). Report: `.sonar/report.md`. Stop it with
+`docker compose -f docker/sonar.compose.yml stop`.
 
 Rules that every change must keep (details in `CLAUDE.md`):
 

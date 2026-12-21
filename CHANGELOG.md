@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Security: `zod` 4 (`zod-to-json-schema` removed), `tar` 8 and `node-forge` 1.4.5 through `overrides`;
+  `npm audit` is clean and CI now fails on `high`.
+- `npm run sonar` is now `npm run sonarQube`; without Docker it warns and exits 0.
+
 ## 0.4.0-hardened
 
 - First standalone release (derived from CartographAI/mcp-server-codegraph, MIT).
