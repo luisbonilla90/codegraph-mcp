@@ -1,32 +1,38 @@
 {
   "name": "@luisbonilla90/codegraph-mcp",
-  "version": "0.4.0-hardened",
+  "version": "0.4.0",
   "description": "MCP server + embedded graph store (LadybugDB) of a codebase graph (hardened: no network, no source code stored)",
   "license": "MIT",
   "keywords": [
     "agents",
+    "claude-code",
+    "code-analysis",
+    "code-graph",
+    "impact-analysis",
     "llm",
-    "model-context-protocol"
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "python",
+    "typescript"
   ],
   "type": "module",
   "bin": {
     "codegraph-mcp": "dist/index.js"
   },
-  "files": [
-    "dist"
-  ],
+  "files": ["dist", "!dist/**/*.map"],
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@sonar/scan": "5.1.0",
     "@types/node": "22.10.7",
     "tree-sitter-python": "0.25.0",
-    "tsup": "9.0.0"
-  },
-  "dependencies": {
-    "@ladybugdb/core": "0.23.1",
-    "@modelcontextprotocol/sdk": "1.32.3",
+    "tsup": "9.0.0",
     "typescript": "5.7.3",
     "web-tree-sitter": "0.25.10",
     "zod": "4.6.7"
+  },
+  "dependencies": {
+    "@ladybugdb/core": "0.23.1"
   },
   "scripts": {
     "build": "tsup",
@@ -34,6 +40,7 @@
     "pretest": "npm run build",
     "test": "node --test --test-timeout=60000 'test/**/*.test.ts'",
     "test:coverage": "npm run build && node --test --test-timeout=60000 --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-lines=98 --test-coverage-branches=97 --test-coverage-functions=100 'test/**/*.test.ts'",
+    "prepublishOnly": "npm run typecheck && npm run test:coverage",
     "sonarQube": "node scripts/sonar.mjs"
   },
   "engines": {
@@ -54,5 +61,13 @@
     "@sonar/scan": {
       "node-forge": "1.4.5"
     }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "allowScripts": {
+    "@ladybugdb/core": true,
+    "esbuild": false,
+    "tree-sitter-python": false
   }
 }
