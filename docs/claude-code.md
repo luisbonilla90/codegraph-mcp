@@ -2,6 +2,8 @@
 
 ## Setup (once per machine)
 
+Full guide, with requirements and troubleshooting: [setup.md](setup.md).
+
 `npm ci && npm run build`. The graph lives in embedded LadybugDB files under `$CODEGRAPH_HOME/ladybug`
 (no server, no network).
 

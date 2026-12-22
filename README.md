@@ -7,7 +7,10 @@
 A [Model Context Protocol](https://github.com/modelcontextprotocol) server that indexes a codebase into a graph and
 projects it into an embedded graph database — **LadybugDB** (the maintained fork of Kùzu; no server, no
 network) — so an agent (Claude Code) can query blast radius, dependencies, tests and change-size
-signals before and during a feature or bugfix. See [`docs/claude-code.md`](docs/claude-code.md) for the workflow.
+signals before and during a feature or bugfix.
+
+Start here: [what it is and how it works](docs/overview.md) · [setup](docs/setup.md) ·
+[using it from Claude Code](docs/claude-code.md).
 
 ## Features
 
@@ -73,6 +76,8 @@ script only copies the matching prebuilt (on other platforms it would build from
 file). Old `.lbug` files of repos you no longer use stay in `$CODEGRAPH_HOME/ladybug`; delete them by hand.
 
 ## Install (Linux / any OS, builtin indexer)
+
+Step-by-step guide: [`docs/setup.md`](docs/setup.md). Building needs Node >= 22.18; the built server runs on >= 18.
 
 ```sh
 npm ci && npm run build
