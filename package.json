@@ -23,7 +23,7 @@
   },
   "dependencies": {
     "@ladybugdb/core": "0.23.1",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "typescript": "5.7.3",
     "web-tree-sitter": "0.25.10",
     "zod": "4.6.7"
