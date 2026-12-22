@@ -57,7 +57,7 @@ describe("stdio server (dist/index.js)", () => {
     transport.stderr?.on("data", (chunk) => stderr.push(String(chunk)));
     t.after(() => client.close());
 
-    assert.deepEqual(client.getServerVersion(), { name: "mcp-server-codegraph", version: "0.4.0-hardened" });
+    assert.deepEqual(client.getServerVersion(), { name: "codegraph-mcp", version: "0.4.0-hardened" });
     assert.deepEqual(
       (await client.listTools()).tools.map((tool) => tool.name),
       [
@@ -171,7 +171,7 @@ describe("stdio server (dist/index.js)", () => {
     assert.equal(r.stdout, "");
     assert.equal(
       r.stderr,
-      "Usage: mcp-server-codegraph <directory>\n       mcp-server-codegraph --index-only <directory> [<output.json>]\n       mcp-server-codegraph --sync <directory>\n",
+      "Usage: codegraph-mcp <directory>\n       codegraph-mcp --index-only <directory> [<output.json>]\n       codegraph-mcp --sync <directory>\n",
     );
   });
 
@@ -211,7 +211,7 @@ describe("scripts/index-repo", () => {
     writeFileSync(
       join(bin, "npx"),
       `const a = process.argv.slice(2);
-if (a[0] !== "-y" || !a[1].startsWith("--package=") || a[2] !== "mcp-server-codegraph") { console.error("bad npx args", a); process.exit(9); }
+if (a[0] !== "-y" || !a[1].startsWith("--package=") || a[2] !== "codegraph-mcp") { console.error("bad npx args", a); process.exit(9); }
 process.argv = [process.argv[0], ${JSON.stringify(DIST)}, ...a.slice(3)];
 await import(${JSON.stringify(DIST)});
 `,
@@ -231,7 +231,7 @@ await import(${JSON.stringify(DIST)});
 
   test("indexes into CODEGRAPH_HOME where the server looks it up", async (t) => {
     const { base, repo, home, env } = setup(t);
-    writeFileSync(join(home, "mcp-server-codegraph-hardened.tgz"), "");
+    writeFileSync(join(home, "codegraph-mcp.tgz"), "");
     const node = fakeNode(t, base);
     const r = await runScript([repo], { ...env, CODEGRAPH_NODE: node });
     assert.equal(r.code, 0, r.stderr);
@@ -241,7 +241,7 @@ await import(${JSON.stringify(DIST)});
 
   test("relative directory is resolved against the caller's cwd", async (t) => {
     const { base, repo, home, env } = setup(t);
-    writeFileSync(join(home, "mcp-server-codegraph-hardened.tgz"), "");
+    writeFileSync(join(home, "codegraph-mcp.tgz"), "");
     const r = await runScript(["repo"], { ...env, CODEGRAPH_NODE: fakeNode(t, base) }, base);
     assert.equal(r.code, 0, r.stderr);
     assert.ok(existsSync(indexPathFor(resolveConfig(repo, env, process.platform, env.HOME))));
@@ -268,7 +268,7 @@ await import(${JSON.stringify(DIST)});
     assert.deepEqual(r, {
       code: 1,
       stdout: "",
-      stderr: `package not found at ${join(home, "mcp-server-codegraph-hardened.tgz")}\n`,
+      stderr: `package not found at ${join(home, "codegraph-mcp.tgz")}\n`,
     });
   });
 });

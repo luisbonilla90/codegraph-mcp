@@ -1,4 +1,4 @@
-# codegraph-hardened
+# codegraph-mcp
 
 MCP server that indexes JS/TS repos (TypeScript compiler API) and Python (tree-sitter, v1) into a JSON graph and a graph-store projection
 (embedded LadybugDB, the maintained Kùzu fork; `CODEGRAPH_BACKEND=none` disables it)

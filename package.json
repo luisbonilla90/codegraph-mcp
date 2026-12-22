@@ -1,5 +1,5 @@
 {
-  "name": "@luisbonilla90/mcp-server-codegraph",
+  "name": "@luisbonilla90/codegraph-mcp",
   "version": "0.4.0-hardened",
   "description": "MCP server + embedded graph store (LadybugDB) of a codebase graph (hardened: no network, no source code stored)",
   "license": "MIT",
@@ -10,7 +10,7 @@
   ],
   "type": "module",
   "bin": {
-    "mcp-server-codegraph": "dist/index.js"
+    "codegraph-mcp": "dist/index.js"
   },
   "files": [
     "dist"
@@ -41,12 +41,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/luisbonilla90/codegraph-hardened.git"
+    "url": "git+https://github.com/luisbonilla90/codegraph-mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/luisbonilla90/codegraph-hardened/issues"
+    "url": "https://github.com/luisbonilla90/codegraph-mcp/issues"
   },
-  "homepage": "https://github.com/luisbonilla90/codegraph-hardened#readme",
+  "homepage": "https://github.com/luisbonilla90/codegraph-mcp#readme",
   "overrides": {
     "@ladybugdb/core": {
       "cmake-js": "9.0.0"

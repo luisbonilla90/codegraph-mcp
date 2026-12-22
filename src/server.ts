@@ -15,7 +15,7 @@ import { type ServerDeps, type SyncResult, ensureFresh, syncDeps } from "./sync.
 
 export type { ServerDeps };
 
-export const SERVER_NAME = "mcp-server-codegraph";
+export const SERVER_NAME = "codegraph-mcp";
 export const SERVER_VERSION = "0.4.0-hardened";
 
 const ListFileEntitiesArgsSchema = z.object({

@@ -11,7 +11,7 @@ fi
 
 NODE="${CODEGRAPH_NODE:-$(command -v node || true)}"
 HOME_DIR="${CODEGRAPH_HOME:-$HOME/.codegraph}"
-PKG="$HOME_DIR/mcp-server-codegraph-hardened.tgz"
+PKG="$HOME_DIR/codegraph-mcp.tgz"
 
 if [[ -z "$NODE" || ! -x "$NODE" ]]; then
   echo "node not found${NODE:+ at $NODE} (set CODEGRAPH_NODE)" >&2
@@ -23,4 +23,4 @@ if [[ ! -f "$PKG" ]]; then
 fi
 
 export CODEGRAPH_HOME="$HOME_DIR"
-exec "$NODE" "$(dirname "$NODE")/npx" -y "--package=$PKG" mcp-server-codegraph --index-only "$1"
+exec "$NODE" "$(dirname "$NODE")/npx" -y "--package=$PKG" codegraph-mcp --index-only "$1"

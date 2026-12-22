@@ -56,7 +56,7 @@ Para cada commit histórico que no sea merge, y que toque al menos una entidad:
 
 ## Alcance
 
-- Un comando `mcp-server-codegraph --calibrate <dir>` que construye el dataset, ajusta los
+- Un comando `codegraph-mcp --calibrate <dir>` que construye el dataset, ajusta los
   parámetros y escribe `<indexDir>/<repoHash>.calibration.json` con:
   - versión, `generator` y head;
   - pesos y umbrales;
@@ -72,7 +72,7 @@ Para cada commit histórico que no sea merge, y que toque al menos una entidad:
 
 ## Criterios de aceptación
 
-- [ ] **Repos calibrados:** al menos 3. Candidatos: `codegraph-hardened`, `repo-f`,
+- [ ] **Repos calibrados:** al menos 3. Candidatos: `codegraph-mcp`, `repo-f`,
       `repo-d` y, después de 001, `repo_a` y `repo-b`. Solo cuentan los repos
       con ≥150 commits útiles; los demás se reportan como "datos insuficientes" y no fallan.
 - [ ] **Precisión:** en validación temporal, exact-or-adjacent ≥ 80%.

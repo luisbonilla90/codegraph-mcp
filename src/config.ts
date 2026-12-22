@@ -10,9 +10,9 @@ export const PINNED_BINARY_SHA256 = "bb6048a639c39a8f83cf8be5b5744289229843e7d39
 export const DEFAULT_INDEX_TIMEOUT_MS = 10 * 60 * 1000;
 
 export const USAGE = [
-  "Usage: mcp-server-codegraph <directory>",
-  "       mcp-server-codegraph --index-only <directory> [<output.json>]",
-  "       mcp-server-codegraph --sync <directory>",
+  "Usage: codegraph-mcp <directory>",
+  "       codegraph-mcp --index-only <directory> [<output.json>]",
+  "       codegraph-mcp --sync <directory>",
 ].join("\n");
 
 export class UsageError extends Error {}

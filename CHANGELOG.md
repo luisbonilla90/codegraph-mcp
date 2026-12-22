@@ -6,6 +6,7 @@
   `npm audit` is clean and CI now fails on `high`.
 - `@modelcontextprotocol/sdk` 1.32.3.
 - `npm run sonar` is now `npm run sonarQube`; without Docker it warns and exits 0.
+- Renamed the project from mcp-server-codegraph to codegraph-mcp (package, command, server name and index-repo tarball).
 
 ## 0.4.0-hardened
 

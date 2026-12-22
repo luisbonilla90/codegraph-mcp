@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const HOST = "http://127.0.0.1:9000";
-const KEY = "codegraph-hardened";
+const KEY = "codegraph-mcp";
 const SECRET = ".sonar/admin-password";
 
 const run = (cmd, args, env) => execFileSync(cmd, args, { stdio: "inherit", env: { ...process.env, ...env } });

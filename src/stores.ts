@@ -25,7 +25,7 @@ async function open(c: StoreConfig, logger: Logger): Promise<GraphStore> {
   } catch (e) {
     const reason = (e as Error).message.split("\n")[0];
     throw new Error(
-      `LadybugDB backend unavailable (${reason}). Install dependencies with \`npm ci\` in codegraph-hardened (prebuilt @ladybugdb/core for linux/darwin x64/arm64, win32 x64).`,
+      `LadybugDB backend unavailable (${reason}). Install dependencies with \`npm ci\` in codegraph-mcp (prebuilt @ladybugdb/core for linux/darwin x64/arm64, win32 x64).`,
     );
   }
   const store = await mod.openLadybugStore(c.dir);

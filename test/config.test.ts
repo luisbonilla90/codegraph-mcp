@@ -161,7 +161,7 @@ describe("parseCli", () => {
   test("usage text", () => {
     assert.equal(
       USAGE,
-      "Usage: mcp-server-codegraph <directory>\n       mcp-server-codegraph --index-only <directory> [<output.json>]\n       mcp-server-codegraph --sync <directory>",
+      "Usage: codegraph-mcp <directory>\n       codegraph-mcp --index-only <directory> [<output.json>]\n       codegraph-mcp --sync <directory>",
     );
   });
 });

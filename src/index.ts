@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * mcp-server-codegraph (hardened fork)
+ * codegraph-mcp (hardened fork)
  *
  * Privacy / security changes vs. upstream:
  *  - NO network access at runtime: the `graph` binary is never downloaded by the server.

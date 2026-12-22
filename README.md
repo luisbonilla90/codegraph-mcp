@@ -1,4 +1,4 @@
-# mcp-server-codegraph (hardened)
+# codegraph-mcp (hardened)
 
 > Derived from [CartographAI/mcp-server-codegraph](https://github.com/CartographAI/mcp-server-codegraph), originally created by
 > Vivek Kalyan / Cartograph, focused on keeping your code private. Independent project, not affiliated with them. MIT
@@ -95,7 +95,7 @@ CODEGRAPH_INDEXER=binary node dist/index.js /path/to/repo
     "codegraph": {
       "command": "node",
       "args": [
-        "/absolute/path/to/codegraph-hardened/dist/index.js",
+        "/absolute/path/to/codegraph-mcp/dist/index.js",
         "/path/to/your/repo"
       ]
     }
