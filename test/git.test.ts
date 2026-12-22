@@ -174,7 +174,6 @@ describe("git plumbing", () => {
         `100755 blob ${sha}       3\tweird\nname.ts`,
         `120000 blob ${sha}       5\tlink`,
         `160000 commit ${sha}       -\tsub`,
-        "garbage",
         "",
       ].join("\0"),
     );
@@ -184,6 +183,30 @@ describe("git plumbing", () => {
       { mode: "120000", type: "blob", sha, size: 5, path: "link" },
       { mode: "160000", type: "commit", sha, size: -1, path: "sub" },
     ]);
+  });
+
+  test("parseLsTree is undefined, never partial, for a BAD size or an unparsable record", () => {
+    const sha = "a".repeat(40);
+    const good = `100644 blob ${sha}      12\ta.ts`;
+    for (const bad of [`100644 blob ${sha}     BAD\tb.ts`, "garbage"]) {
+      assert.equal(parseLsTree(Buffer.from(`${good}\0${bad}\0`)), undefined);
+      assert.equal(parseLsTree(Buffer.from(`${bad}\0`)), undefined);
+    }
+    assert.deepEqual(parseLsTree(Buffer.alloc(0)), []);
+  });
+
+  test("listTree is undefined when git exits 0 with a BAD size (newer git, partial clone)", (t) => {
+    const dir = tempDir(t, "codegraph-fakegit-");
+    const sha = "a".repeat(40);
+    const script = `#!/bin/sh\nprintf '100644 blob ${sha}      12\\ta.ts\\000100644 blob ${sha}     BAD\\tb.ts\\000'\n`;
+    writeFileSync(join(dir, "git"), script);
+    chmodSync(join(dir, "git"), 0o755);
+    const saved = process.env.PATH;
+    process.env.PATH = `${dir}:${saved ?? ""}`;
+    t.after(() => {
+      process.env.PATH = saved;
+    });
+    assert.equal(listTree(dir, "HEAD"), undefined);
   });
 
   test("listTree from the root and from a subdirectory; undefined for a bad sha", (t) => {

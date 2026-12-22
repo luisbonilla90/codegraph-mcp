@@ -84,12 +84,16 @@ export function runGitSync(
 
 export type TreeEntry = { mode: string; type: string; sha: string; size: number; path: string };
 
-/** Parses `git ls-tree -r -z --long` output. Size is -1 for entries without one (gitlinks). */
-export function parseLsTree(out: Buffer): TreeEntry[] {
+/**
+ * Parses `git ls-tree -r -z --long` output. Size is -1 for entries without one (gitlinks).
+ * Undefined, never a partial list, if any record cannot be parsed (e.g. a `BAD` size).
+ */
+export function parseLsTree(out: Buffer): TreeEntry[] | undefined {
   const entries: TreeEntry[] = [];
   for (const record of out.toString("utf-8").split("\0")) {
+    if (!record) continue;
     const m = /^(\d+) (\w+) ([0-9a-f]+) +(\d+|-)\t([\s\S]+)$/.exec(record);
-    if (!m) continue;
+    if (!m) return undefined;
     entries.push({ mode: m[1], type: m[2], sha: m[3], size: m[4] === "-" ? -1 : Number(m[4]), path: m[5] });
   }
   return entries;
@@ -97,8 +101,9 @@ export function parseLsTree(out: Buffer): TreeEntry[] {
 
 /**
  * Every entry of commit/tree `sha` under `directory` (paths relative to it when it is a
- * subdirectory of the repo). Undefined when git fails, including in a partial clone whose
- * blob sizes are not local (git never fetches them).
+ * subdirectory of the repo). Undefined when git fails or the output cannot be fully parsed,
+ * including a partial clone whose blob sizes are not local (git never fetches them: it either
+ * fails or, in newer versions, prints `BAD` as the size).
  */
 export function listTree(directory: string, sha: string): TreeEntry[] | undefined {
   const out = runGitSync(directory, ["ls-tree", "-r", "-z", "--long", sha]);
