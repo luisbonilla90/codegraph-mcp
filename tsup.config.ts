@@ -1,23 +1,36 @@
 import { copyFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { basename } from "node:path";
 import { defineConfig } from "tsup";
+import { bundledInputs, writeThirdPartyLicenses } from "./scripts/third-party-licenses.mjs";
 
 const require = createRequire(import.meta.url);
+
+// The tree-sitter runtime and the Python grammar are loaded from disk next to the bundle.
+const wasmFiles = ["web-tree-sitter/tree-sitter.wasm", "tree-sitter-python/tree-sitter-python.wasm"].map((spec) =>
+  require.resolve(spec),
+);
 
 export default defineConfig({
   entry: {
     index: "src/index.ts",
   },
   sourcemap: true,
-  // The tree-sitter runtime and the Python grammar are loaded from disk next to the bundle.
   onSuccess: async () => {
-    for (const [spec, name] of [
-      ["web-tree-sitter/tree-sitter.wasm", "tree-sitter.wasm"],
-      ["tree-sitter-python/tree-sitter-python.wasm", "tree-sitter-python.wasm"],
-    ]) {
-      copyFileSync(require.resolve(spec), `dist/${name}`);
-    }
+    for (const file of wasmFiles) copyFileSync(file, `dist/${basename(file)}`);
   },
+  // The licenses of everything redistributed in dist/: what esbuild put in the bundle, plus the .wasm files.
+  esbuildPlugins: [
+    {
+      name: "third-party-licenses",
+      setup(build) {
+        build.onEnd(({ metafile, errors }) => {
+          if (errors.length > 0 || !metafile) return;
+          writeThirdPartyLicenses([...bundledInputs(metafile), ...wasmFiles], "dist/THIRD_PARTY_LICENSES.txt");
+        });
+      },
+    },
+  ],
   clean: true,
   format: ["esm"],
   platform: "node",

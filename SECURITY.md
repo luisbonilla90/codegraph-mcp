@@ -23,4 +23,9 @@ dependencies do not accept the fixed versions yet; remove each one when its pare
   no prebuilt binary, never at runtime; that fallback now needs Node >= 22.22.2.
 - `node-forge` 1.4.5 under `@sonar/scan` (development only).
 
-`overrides` apply to installs of this repository (`npm ci`), not to projects that depend on the package.
+`overrides` apply to installs of this repository (`npm ci`), not to people who install from npm. Their `npm audit`
+may report `tar` (high) through `@ladybugdb/core` > `cmake-js`. It is build tooling, unused when a prebuilt binary exists.
+
+The published package depends only on `@ladybugdb/core`. The other libraries are bundled into `dist/` (listed in
+`dist/THIRD_PARTY_LICENSES.txt`), so a consumer's `npm audit` does not see them: fixes for them ship as new releases of
+this package, and CI audits them here, development dependencies included.

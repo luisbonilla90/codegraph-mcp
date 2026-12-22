@@ -9,8 +9,8 @@ projects it into an embedded graph database — **LadybugDB** (the maintained fo
 network) — so an agent (Claude Code) can query blast radius, dependencies, tests and change-size
 signals before and during a feature or bugfix.
 
-Start here: [what it is and how it works](docs/overview.md) · [setup](docs/setup.md) ·
-[using it from Claude Code](docs/claude-code.md).
+Start here: [what it is and how it works](https://github.com/luisbonilla90/codegraph-mcp/blob/main/docs/overview.md) · [setup](https://github.com/luisbonilla90/codegraph-mcp/blob/main/docs/setup.md) ·
+[using it from Claude Code](https://github.com/luisbonilla90/codegraph-mcp/blob/main/docs/claude-code.md).
 
 ## Features
 
@@ -77,9 +77,25 @@ file). Old `.lbug` files of repos you no longer use stay in `$CODEGRAPH_HOME/lad
 
 ## Install (Linux / any OS, builtin indexer)
 
-Step-by-step guide: [`docs/setup.md`](docs/setup.md). Building needs Node >= 22.18; the built server runs on >= 18.
+Step-by-step guide: [`docs/setup.md`](https://github.com/luisbonilla90/codegraph-mcp/blob/main/docs/setup.md).
+
+### From npm (Node >= 18)
+
+`--allow-scripts` lets LadybugDB's install script put its prebuilt binary in place; npm 12 blocks it otherwise.
 
 ```sh
+npm install -g --allow-scripts=@ladybugdb/core @luisbonilla90/codegraph-mcp
+claude mcp add --scope project codegraph -- codegraph-mcp /path/to/project   # run it inside the project
+codegraph-mcp --sync /path/to/project                                        # first index
+```
+
+### From source
+
+Building needs Node >= 22.18; the built server runs on >= 18. `scripts/claude-register` is only in the repository,
+not in the npm package.
+
+```sh
+git clone https://github.com/luisbonilla90/codegraph-mcp.git && cd codegraph-mcp
 npm ci && npm run build
 scripts/claude-register /path/to/repo   # Claude Code project-scope MCP + first index (embedded store)
 node dist/index.js --sync /path/to/repo # re-index + reload the store by hand

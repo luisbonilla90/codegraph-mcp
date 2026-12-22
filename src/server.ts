@@ -16,7 +16,7 @@ import { type ServerDeps, type SyncResult, ensureFresh, syncDeps } from "./sync.
 export type { ServerDeps };
 
 export const SERVER_NAME = "codegraph-mcp";
-export const SERVER_VERSION = "0.4.0-hardened";
+export const SERVER_VERSION = "0.4.0";
 
 const ListFileEntitiesArgsSchema = z.object({
   path: z.string().describe("relative path of the file"),
