@@ -8,6 +8,7 @@
 - `npm run sonar` is now `npm run sonarQube`; without Docker it warns and exits 0.
 - Renamed the project from mcp-server-codegraph to codegraph-mcp (package, command, server name and index-repo tarball).
 - Fix: with newer git, a partial clone's unavailable blob sizes (`BAD`) no longer make `diff_vs_base` treat the base commit as empty; it reports the missing objects.
+- Fix: a long-lived server stopped answering graph queries ("buffer pool is full"); each read now uses its own connection.
 
 ## 0.4.0-hardened
 

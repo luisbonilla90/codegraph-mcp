@@ -18,8 +18,10 @@ import {
 // under $CODEGRAPH_HOME/ladybug. No server, no network. A reload builds a fresh file in a private
 // temporary directory next to the old one and renames it into place, so readers (other MCP
 // servers, opened read-only) never see a half-loaded graph; they reopen when the file changes.
-// Within a process, all work on one repo is serialized (one connection per repo, and settings
-// such as the query timeout are per connection). Assumes POSIX rename semantics (Linux, macOS).
+// Within a process, all work on one repo is serialized. The read-only database is cached; each read
+// gets its own connection: an executed prepared statement pins buffer pool memory until it is
+// garbage collected or its connection is closed, and the API cannot close a statement.
+// Assumes POSIX rename semantics (Linux, macOS).
 //
 // Schema (single node table: filter on kind, no per-kind labels):
 //   (:CodeNode {id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, fanIn,
@@ -121,7 +123,8 @@ function entity(r: Row): EntityRow {
 }
 
 type Conn = InstanceType<typeof lbug.Connection>;
-type Reader = { db: InstanceType<typeof lbug.Database>; conn: Conn; sig: string };
+type Db = InstanceType<typeof lbug.Database>;
+type Reader = { db: Db; sig: string };
 
 /** Engine values to JSON-safe data: BIGINT sums/counts, dates, nested nodes/rels/lists. */
 export function plain(v: unknown): unknown {
@@ -141,10 +144,18 @@ async function run(conn: Conn, query: string, params: Row = {}, maxRows = Number
   if (!st.isSuccess()) throw new Error(st.getErrorMessage());
   const res = await conn.execute(st, params as Record<string, never>);
   const r = Array.isArray(res) ? res[res.length - 1] : res;
-  const out: Row[] = [];
-  while (out.length < maxRows && r.hasNext()) out.push(plain(await r.getNext()) as Row);
-  r.close();
-  return out;
+  return drain(r, maxRows);
+}
+
+/** Up to `maxRows` rows of a result; always closed, an open one keeps its memory after the connection. */
+async function drain(r: InstanceType<typeof lbug.QueryResult>, maxRows: number): Promise<Row[]> {
+  try {
+    const out: Row[] = [];
+    while (out.length < maxRows && r.hasNext()) out.push(plain(await r.getNext()) as Row);
+    return out;
+  } finally {
+    r.close();
+  }
 }
 
 export function dbFileName(repo: string): string {
@@ -188,11 +199,11 @@ export class LadybugStore implements GraphStore {
   }
 
   /**
-   * Read-only connection to the repo's current file, reopened when the file was replaced.
+   * Read-only database of the repo's current file, reopened when the file was replaced.
    * A missing or unopenable file (truncated, older storage format) reads as "not loaded",
    * so the next sync rebuilds it. Call only inside serialized().
    */
-  private async reader(repo: string): Promise<Conn | undefined> {
+  private async reader(repo: string): Promise<Db | undefined> {
     const file = this.fileFor(repo);
     const cur = this.readers.get(repo);
     let sig: string;
@@ -203,15 +214,14 @@ export class LadybugStore implements GraphStore {
       await this.drop(repo);
       return undefined;
     }
-    if (cur?.sig === sig) return cur.conn;
+    if (cur?.sig === sig) return cur.db;
     await this.drop(repo);
-    let db: InstanceType<typeof lbug.Database> | undefined;
+    let db: Db | undefined;
     try {
       db = new lbug.Database(file, READER_BUFFER_BYTES, undefined, true, MAX_DB_BYTES);
-      const conn = new lbug.Connection(db);
-      await conn.init();
-      this.readers.set(repo, { db, conn, sig });
-      return conn;
+      await db.init();
+      this.readers.set(repo, { db, sig });
+      return db;
     } catch {
       await db?.close().catch(() => undefined);
       return undefined;
@@ -222,14 +232,26 @@ export class LadybugStore implements GraphStore {
     const r = this.readers.get(repo);
     if (!r) return;
     this.readers.delete(repo);
-    await r.conn.close();
     await r.db.close();
   }
 
-  private read(repo: string, query: string, params: Row = {}, maxRows?: number): Promise<Row[]> {
+  /** Runs `fn` on a fresh connection, closed afterwards to release what its statements hold. */
+  private withReader(repo: string, fn: (conn: Conn) => Promise<Row[]>): Promise<Row[]> {
     return this.serialized(repo, async () => {
-      const conn = await this.reader(repo);
-      if (!conn) return [];
+      const db = await this.reader(repo);
+      if (!db) return [];
+      const conn = new lbug.Connection(db);
+      try {
+        await conn.init();
+        return await fn(conn);
+      } finally {
+        await conn.close();
+      }
+    });
+  }
+
+  private read(repo: string, query: string, params: Row = {}, maxRows?: number): Promise<Row[]> {
+    return this.withReader(repo, (conn) => {
       conn.setQueryTimeout(DEFAULT_TIMEOUT_MS);
       return run(conn, query, { repo, ...params }, maxRows);
     });
@@ -368,19 +390,14 @@ export class LadybugStore implements GraphStore {
 
   async rawQuery(repo: string, query: string, params: Row, options: ReadOptions): Promise<Row[]> {
     assertSafeReadQuery(query);
-    return this.serialized(repo, async () => {
-      const conn = await this.reader(repo);
-      if (!conn) return [];
+    return this.withReader(repo, async (conn) => {
       const st = await conn.prepare(query);
       if (!st.isSuccess()) throw new Error(st.getErrorMessage());
       if (!st.isReadOnly()) throw new Error("Cannot execute write operations in a read-only query");
       conn.setQueryTimeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
       const res = await conn.execute(st, { ...params, repo } as unknown as Record<string, never>);
       const r = Array.isArray(res) ? res[res.length - 1] : res;
-      const out: Row[] = [];
-      while (out.length < (options.maxRows ?? 500) && r.hasNext()) out.push(plain(await r.getNext()) as Row);
-      r.close();
-      return out;
+      return drain(r, options.maxRows ?? 500);
     });
   }
 

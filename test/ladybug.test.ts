@@ -160,6 +160,21 @@ describe("LadybugStore", () => {
     }
   });
 
+  test("repeated queries do not exhaust the reader's buffer pool", async (t) => {
+    const s = new LadybugStore(join(tempDir(t), "lb"));
+    try {
+      const nodes = Array.from({ length: 5000 }, (_, i) => ({ id: `f${i}`, name: `f${i}.ts`, type: "File", data: {} }));
+      await s.replaceRepo(buildProjection({ path: "/r", nodes, links: [] }, "r"));
+      const sorted = "MATCH (n:CodeNode) RETURN n.name AS name ORDER BY name";
+      for (let i = 0; i < 200; i++) {
+        assert.equal((await s.searchByName("r", "f1", 5)).length, 5);
+        assert.equal((await s.rawQuery("r", sorted, {}, { maxRows: 5 })).length, 5);
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
   test("a failed load leaves the previous database untouched and no temp files", async (t) => {
     const dir = join(tempDir(t), "lb");
     const s = new LadybugStore(dir);
