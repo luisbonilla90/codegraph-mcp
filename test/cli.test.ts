@@ -10,7 +10,7 @@ import { type MainDeps, type ShutdownReason, main } from "../src/cli.ts";
 import { type Config, USAGE, indexPathFor, resolveConfig } from "../src/config.ts";
 import type { LogFields, Logger } from "../src/logger.ts";
 import { closeStores } from "../src/stores.ts";
-import { IS_DARWIN, envFor, fileMode, installFakeBinary, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
+import { envFor, fileMode, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
 
@@ -41,7 +41,6 @@ function deps(env: Record<string, string>, connect?: (s: Server) => Promise<void
   const shutdown: Array<(r: ShutdownReason) => Promise<void>> = [];
   const d: MainDeps = {
     env,
-    platform: process.platform,
     homedir: os.homedir(),
     log: (line) => logs.push(line),
     connect:
@@ -65,8 +64,7 @@ function setup(t: TestContext) {
   const repo = join(base, "repo");
   writeSampleRepo(repo);
   const home = join(base, "home");
-  const fake = installFakeBinary(home);
-  return { base, repo, home, fake, env: envFor(home, fake) };
+  return { base, repo, home, env: envFor(home) };
 }
 
 describe("main: usage", () => {
@@ -78,36 +76,14 @@ describe("main: usage", () => {
     });
   }
 
-  test("invalid timeout env is a usage error", async () => {
-    const { d, logs } = deps({ CODEGRAPH_INDEX_TIMEOUT_MS: "soon" });
+  test("an invalid CODEGRAPH_INDEXER is a usage error", async () => {
+    const { d, logs } = deps({ CODEGRAPH_INDEXER: "magic" });
     assert.equal(await main(["/tmp"], d), 1);
-    assert.deepEqual(logs, ['CODEGRAPH_INDEX_TIMEOUT_MS must be a positive integer, got "soon"']);
+    assert.deepEqual(logs, ['CODEGRAPH_INDEXER must be "builtin" or unset, got "magic"']);
   });
 });
 
 describe("main: server mode", () => {
-  test("starts, connects and reports sandbox state", async (t) => {
-    const { repo, env } = setup(t);
-    const { d, logs, servers } = deps(env);
-    assert.equal(await main([repo], d), null);
-    assert.equal(servers.length, 1);
-    assert.deepEqual(logs, [`MCP Server CodeGraph (hardened) on stdio. sandbox=${IS_DARWIN ? "on" : "off"}`]);
-  });
-
-  test("sandbox=on is reported on darwin", async (t) => {
-    const { repo, env } = setup(t);
-    const { d, logs } = deps(env);
-    assert.equal(await main([repo], { ...d, platform: "darwin" }), null);
-    assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. sandbox=on"]);
-  });
-
-  test("CODEGRAPH_SANDBOX=0 is reported", async (t) => {
-    const { repo, env } = setup(t);
-    const { d, logs } = deps({ ...env, CODEGRAPH_SANDBOX: "0" });
-    await main([repo], d);
-    assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. sandbox=off"]);
-  });
-
   test("the connected server answers tool calls for the given repo", async (t) => {
     const { repo, env } = setup(t);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -118,13 +94,13 @@ describe("main: server mode", () => {
     t.after(() => client.close());
     const r = (await client.callTool({ name: "index", arguments: {} })) as { isError?: boolean };
     assert.notEqual(r.isError, true);
-    const config = resolveConfig(repo, env, process.platform, os.homedir());
+    const config = resolveConfig(repo, env, os.homedir());
     assert.ok(existsSync(indexPathFor(config)));
   });
 
-  test("missing directory is fatal, before the binary is checked", async (t) => {
+  test("missing directory is fatal", async (t) => {
     const { base, env } = setup(t);
-    const { d, logs, servers } = deps({ ...env, CODEGRAPH_BINARY: join(base, "absent") });
+    const { d, logs, servers } = deps(env);
     assert.equal(await main([join(base, "nope")], d), 1);
     assert.deepEqual(logs, [`Fatal: Not a directory: ${join(base, "nope")}`]);
     assert.equal(servers.length, 0);
@@ -133,23 +109,17 @@ describe("main: server mode", () => {
   test("a file instead of a directory is fatal", async (t) => {
     const { repo, env } = setup(t);
     const { d, logs } = deps(env);
-    assert.equal(await main([join(repo, "lib.rs")], d), 1);
-    assert.deepEqual(logs, [`Fatal: Not a directory: ${join(repo, "lib.rs")}`]);
+    assert.equal(await main([join(repo, "README.md")], d), 1);
+    assert.deepEqual(logs, [`Fatal: Not a directory: ${join(repo, "README.md")}`]);
   });
 
-  test("bad binary is fatal at startup (fail fast, nothing served)", async (t) => {
+  test("asking for the removed binary indexer is fatal at startup (nothing served)", async (t) => {
     const { repo, env } = setup(t);
-    const { d, logs, servers } = deps({ ...env, CODEGRAPH_BINARY_SHA256: "f".repeat(64) });
+    const { d, logs, servers, configs } = deps({ ...env, CODEGRAPH_INDEXER: "binary" });
     assert.equal(await main([repo], d), 1);
-    assert.match(logs[0], /^Fatal: graph binary SHA-256 mismatch\./);
+    assert.deepEqual(logs, ["The external binary indexer was removed: unset CODEGRAPH_INDEXER"]);
     assert.equal(servers.length, 0);
-  });
-
-  test("missing binary is fatal at startup", async (t) => {
-    const { repo, base, env } = setup(t);
-    const { d, logs } = deps({ ...env, CODEGRAPH_BINARY: join(base, "absent") });
-    assert.equal(await main([repo], d), 1);
-    assert.match(logs[0], /^Fatal: graph binary not found at /);
+    assert.equal(configs.length, 0);
   });
 
   test("transport failure is fatal", async (t) => {
@@ -177,17 +147,16 @@ describe("main: --index-only", () => {
     const { repo, env } = setup(t);
     const { d } = deps(env);
     assert.equal(await main(["--index-only", repo], d), 0);
-    const config = resolveConfig(repo, env, process.platform, os.homedir());
+    const config = resolveConfig(repo, env, os.homedir());
     assert.ok(existsSync(indexPathFor(config)));
   });
 
   test("indexer failure is fatal and leaves no output", async (t) => {
-    const { base, repo, env, fake } = setup(t);
-    fake.setBehavior({ mode: "fail" });
-    const out = join(base, "out.json");
+    const { base, repo, env } = setup(t);
+    const out = join(base, "missing", "out.json");
     const { d, logs } = deps(env);
     assert.equal(await main(["--index-only", repo, out], d), 1);
-    assert.match(logs[0], /^Fatal: indexer failed: /);
+    assert.match(logs[0], /^Fatal: ENOENT: /);
     assert.ok(!existsSync(out));
   });
 
@@ -200,7 +169,7 @@ describe("main: --index-only", () => {
 });
 
 describe("main: builtin indexer", () => {
-  test("server starts without any binary and reports indexer/store state", async (t) => {
+  test("server starts and reports indexer/store state", async (t) => {
     const base = tempDir(t);
     const repo = join(base, "repo");
     writeSampleRepo(repo);
@@ -225,7 +194,7 @@ describe("main: builtin indexer", () => {
       logs[0],
       /^Indexed .* as "repo" in \d+ms: files=2 entities=9; no graph store configured \(JSON only\)$/,
     );
-    assert.ok(existsSync(indexPathFor(resolveConfig(repo, env, process.platform, os.homedir()))));
+    assert.ok(existsSync(indexPathFor(resolveConfig(repo, env, os.homedir()))));
   });
 });
 
@@ -240,13 +209,13 @@ describe("main: with an embedded graph store", () => {
     assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=r store=ladybug"]);
   });
 
-  test("--sync with a binary indexer loads the store and reports counts", async (t) => {
-    const { repo, home, fake } = setup(t);
+  test("--sync loads the store and reports counts", async (t) => {
+    const { repo, home } = setup(t);
     t.after(() => closeStores());
-    const env = envFor(home, fake, { CODEGRAPH_BACKEND: "ladybug" });
-    const { d, logs } = deps(env);
+    const { d, logs } = deps(envFor(home, { CODEGRAPH_BACKEND: "ladybug" }));
     assert.equal(await main(["--sync", repo], d), 0);
-    assert.match(logs[0], /^Indexed .* in \d+ms: files=\? entities=\?; ladybug nodes=\d+ rels=\{/);
+    // 2 folders (root, src) + 2 files + 9 entities.
+    assert.match(logs[0], /^Indexed .* in \d+ms: files=2 entities=9; ladybug nodes=13 rels=\{/);
   });
 });
 
@@ -271,7 +240,7 @@ describe("main: logging", () => {
     assert.equal(usage.configs.length, 0);
   });
 
-  test("server.start reports indexer, store and level; server.stop closes the logger", async (t) => {
+  test("server.start reports store and level; server.stop closes the logger", async (t) => {
     const base = tempDir(t);
     const repo = join(base, "repo");
     writeSampleRepo(repo);
@@ -282,7 +251,7 @@ describe("main: logging", () => {
       {
         level: "info",
         event: "server.start",
-        fields: { indexer: "builtin", store: "off", logLevel: "info", logDir: join(base, "home", "logs") },
+        fields: { store: "off", logLevel: "info", logDir: join(base, "home", "logs") },
       },
     ]);
     assert.equal(logger.closed, 0, "the logger lives as long as the server");
@@ -313,17 +282,12 @@ describe("main: logging", () => {
     assert.deepEqual(stops, [{ level: "info", event: "server.stop", fields: { reason: "stdin" } }]);
   });
 
-  test("a binary-indexer server reports its indexer and a ladybug store its kind", async (t) => {
-    const { repo, env } = setup(t);
-    const bin = deps(env);
-    await main([repo], bin.d);
-    assert.equal(bin.logger.records[0].fields.indexer, "binary");
-
+  test("a ladybug store is reported by its kind", async (t) => {
     const base = tempDir(t);
-    const repo2 = join(base, "repo");
-    writeSampleRepo(repo2);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
     const lb = deps(builtinEnv(base, { CODEGRAPH_BACKEND: "ladybug", CODEGRAPH_LOG_LEVEL: "debug" }));
-    await main([repo2], lb.d);
+    await main([repo], lb.d);
     assert.equal(lb.logger.records[0].fields.store, "ladybug");
   });
 
@@ -346,8 +310,8 @@ describe("main: logging", () => {
 
   test("a fatal start closes the logger and never logs server.start", async (t) => {
     const { repo, env } = setup(t);
-    const { d, logger } = deps({ ...env, CODEGRAPH_BINARY_SHA256: "f".repeat(64) });
-    assert.equal(await main([repo], d), 1);
+    const { d, logger } = deps(env);
+    assert.equal(await main([join(repo, "README.md")], d), 1);
     assert.equal(logger.closed, 1);
     assert.deepEqual(logger.records, []);
     const failed = deps(env, async () => {
@@ -370,8 +334,8 @@ describe("main: logging", () => {
     );
     assert.equal(logger.closed, 1);
 
-    const failing = deps(builtinEnv(base, { CODEGRAPH_INDEXER: "binary", CODEGRAPH_BINARY: join(base, "absent") }));
-    assert.equal(await main(["--sync", repo], failing.d), 1);
+    const failing = deps(builtinEnv(base));
+    assert.equal(await main(["--sync", join(base, "nope")], failing.d), 1);
     assert.ok(failing.logger.closed >= 1, "closed on failure too (close is idempotent)");
   });
 
@@ -389,13 +353,12 @@ describe("main: logging", () => {
   });
 
   test("--index-only closes the logger, also when the indexer fails", async (t) => {
-    const { base, repo, env, fake } = setup(t);
+    const { base, repo, env } = setup(t);
     const ok = deps(env);
     assert.equal(await main(["--index-only", repo, join(base, "o.json")], ok.d), 0);
     assert.equal(ok.logger.closed, 1);
-    fake.setBehavior({ mode: "fail" });
     const bad = deps(env);
-    assert.equal(await main(["--index-only", repo, join(base, "p.json")], bad.d), 1);
+    assert.equal(await main(["--index-only", repo, join(base, "missing", "p.json")], bad.d), 1);
     assert.equal(bad.logger.closed, 1);
   });
 });

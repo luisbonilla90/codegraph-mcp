@@ -12,7 +12,7 @@ import {
 } from "../src/graph.ts";
 import { tempDir } from "./helpers.ts";
 
-// Hand-built graph in the binary's format:
+// Hand-built graph in the index format:
 //   a.py: class A (1-5) { method run (2-3) }, class B (6-9) { method run (7-8) }, def helper (10-11), import os (0)
 //   b.py: def main (0-2), def run (3-4)
 function node(id: string, name: string, type: string, fileId: string, start?: number, end?: number): GraphNode {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -8,7 +8,7 @@ import { type Config, indexPathFor } from "../src/config.ts";
 import { SERVER_NAME, SERVER_VERSION, callTool, createServer } from "../src/server.ts";
 import { closeStores } from "../src/stores.ts";
 import { resetFreshness } from "../src/sync.ts";
-import { type Behavior, configFor, installFakeBinary, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
+import { configFor, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
 type CallResult = { content: { type: string; text: string }[]; isError?: boolean };
@@ -23,13 +23,12 @@ async function connect(t: TestContext, config: Config): Promise<Client> {
   return client;
 }
 
-async function setup(t: TestContext, behavior: Behavior = {}) {
+async function setup(t: TestContext) {
   const base = tempDir(t);
   const repo = join(base, "repo");
   writeSampleRepo(repo);
   const home = join(base, "home");
-  const fake = installFakeBinary(home, behavior);
-  const config = configFor(repo, home, fake);
+  const config = configFor(repo, home);
   const client = await connect(t, config);
   const call = async (name: string, args: Record<string, unknown> = {}) =>
     (await client.callTool({ name, arguments: args })) as CallResult;
@@ -39,48 +38,55 @@ async function setup(t: TestContext, behavior: Behavior = {}) {
     assert.equal(r.content[0].type, "text");
     return { text: r.content[0].text, isError: r.isError === true };
   };
-  return { repo, home, fake, config, client, call, text };
+  return { repo, home, config, client, call, text };
 }
 
 const ok = (value: unknown) => ({ text: JSON.stringify(value, null, 2), isError: false });
 const err = (message: string) => ({ text: message, isError: true });
 
-// What the fake binary extracts from the sample repo (see test/helpers.ts).
+// What the builtin indexer extracts from the sample repo (see test/helpers.ts).
 const APP_ENTITIES = [
-  { name: "os", type: "Import", start: 0, end: 0 },
-  { name: "Base", type: "Class", start: 1, end: 1 },
-  { name: "run", type: "Function", start: 2, end: 2 },
-  { name: "Child", type: "Class", start: 3, end: 3 },
-  { name: "run", type: "Function", start: 4, end: 4 },
+  { name: "Base", type: "Class", start: 1, end: 2 },
+  { name: "Child", type: "Class", start: 3, end: 4 },
   { name: "helper", type: "Function", start: 5, end: 5 },
 ];
 
-const fn = (name: string, line: number, file: string) => ({ name, type: "Function", start: line, end: line, file });
+const ref = (name: string, type: string, start: number, end: number) => ({
+  name,
+  type,
+  start,
+  end,
+  file: "src/app.py",
+});
+const BASE_RUN = ref("run", "Method", 2, 2);
+const CHILD_RUN = ref("run", "Method", 4, 4);
+const HELPER = ref("helper", "Function", 5, 5);
 const RUN_RELATIONSHIPS = [
-  {
-    type: "Call",
-    source: fn("run", 2, "src/app.py"),
-    target: fn("helper", 5, "src/app.py"),
-    data: { call: "helper" },
-  },
-  {
-    type: "Call",
-    source: fn("run", 4, "src/app.py"),
-    target: fn("helper", 5, "src/app.py"),
-    data: { call: "helper" },
-  },
+  { type: "Call", source: BASE_RUN, target: HELPER, data: { count: 1, line: 2 } },
+  { type: "Call", source: CHILD_RUN, target: HELPER, data: { count: 1, line: 4 } },
+  { type: "Override", source: CHILD_RUN, target: BASE_RUN, data: { count: 1 } },
 ];
+
+const jsRef = (name: string, line: number) => ({
+  name,
+  type: "Function",
+  start: line,
+  end: line,
+  file: "src/util.js",
+});
+const FOO_CALLS_BAR = { type: "Call", source: jsRef("foo", 0), target: jsRef("bar", 1), data: { count: 1, line: 0 } };
+
+const INDEX_SUMMARY =
+  /^Indexed\.\nstdout: files=2 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=\d+\nstderr: $/;
 
 const QUERIES: [string, Record<string, string>][] = [
   ["list_file_entities", { path: "src/app.py" }],
   ["list_file_entities", { path: "src/util.js" }],
-  ["list_file_entities", { path: "lib.rs" }],
   ["list_entity_relationships", { path: "src/app.py", name: "run" }],
   ["list_entity_relationships", { path: "src/app.py", name: "helper" }],
   ["list_entity_relationships", { path: "src/app.py", name: "Base" }],
   ["list_entity_relationships", { path: "src/util.js", name: "Shape" }],
   ["list_entity_relationships", { path: "src/util.js", name: "foo" }],
-  ["list_entity_relationships", { path: "lib.rs", name: "helper" }],
 ];
 
 describe("MCP protocol surface", () => {
@@ -190,12 +196,13 @@ describe("tools", () => {
     );
   });
 
-  test("index reports the binary's stdout and stderr", async (t) => {
-    const { text, repo, config } = await setup(t);
-    assert.deepEqual(await text("index"), {
-      text: `Indexed.\nstdout: fake-graph: indexing ${repo} -> ${indexPathFor(config)}\n\nstderr: fake-graph: warning\n`,
-      isError: false,
-    });
+  test("index reports the indexer's summary and syntax errors", async (t) => {
+    const { text, repo } = await setup(t);
+    const clean = await text("index");
+    assert.equal(clean.isError, false);
+    assert.match(clean.text, INDEX_SUMMARY);
+    writeFiles(repo, { "bad.ts": "function (\n" });
+    assert.match((await text("index")).text, /\nstderr: syntax error in bad\.ts: /);
   });
 
   test("index ignores arguments", async (t) => {
@@ -221,33 +228,27 @@ describe("tools", () => {
   test("list_file_entities: text is pretty-printed JSON with 2-space indent", async (t) => {
     const { text } = await setup(t);
     await text("index");
-    const { text: out } = await text("list_file_entities", { path: "lib.rs" });
+    const { text: out } = await text("list_file_entities", { path: "src/app.py" });
     assert.equal(
       out,
       `[
   {
-    "name": "T",
-    "type": "Interface",
-    "start": 0,
-    "end": 0
-  },
-  {
-    "name": "S",
+    "name": "Base",
     "type": "Class",
     "start": 1,
-    "end": 1
+    "end": 2
   },
   {
-    "name": "main",
-    "type": "Function",
-    "start": 2,
-    "end": 2
+    "name": "Child",
+    "type": "Class",
+    "start": 3,
+    "end": 4
   },
   {
     "name": "helper",
     "type": "Function",
-    "start": 3,
-    "end": 3
+    "start": 5,
+    "end": 5
   }
 ]`,
     );
@@ -265,13 +266,16 @@ describe("tools", () => {
       ok([
         {
           type: "Inheritance",
-          source: { name: "Child", type: "Class", start: 3, end: 3, file: "src/app.py" },
-          target: { name: "Base", type: "Class", start: 1, end: 1, file: "src/app.py" },
-          data: { inheritance: "Base" },
+          source: ref("Child", "Class", 3, 4),
+          target: ref("Base", "Class", 1, 2),
+          data: { count: 1 },
         },
       ]),
     );
-    assert.deepEqual(await text("list_entity_relationships", { path: "src/app.py", name: "os" }), ok([]));
+    assert.deepEqual(
+      await text("list_entity_relationships", { path: "src/util.js", name: "bar" }),
+      ok([FOO_CALLS_BAR]),
+    );
   });
 
   test("not-found results carry no 'Error:' prefix", async (t) => {
@@ -288,10 +292,10 @@ describe("tools", () => {
     );
   });
 
-  test("files in dot directories are never indexed", async (t) => {
+  test("files in dot directories and unsupported files are never indexed", async (t) => {
     const { text } = await setup(t);
     await text("index");
-    for (const path of [".hidden/secret.py", ".github/workflow.py"]) {
+    for (const path of [".hidden/secret.py", ".github/workflow.py", "README.md", ".env"]) {
       assert.deepEqual(await text("list_file_entities", { path }), err(`File not found: ${path}`));
     }
   });
@@ -312,36 +316,21 @@ describe("tools", () => {
   });
 
   test("index failure is reported as a tool error and keeps the previous index", async (t) => {
-    const { text, fake } = await setup(t);
+    const { text, repo, config } = await setup(t);
     await text("index");
-    await text("list_file_entities", { path: "src/app.py" });
-    fake.setBehavior({ mode: "fail" });
-    const r = await text("index");
-    assert.equal(r.isError, true);
-    assert.match(r.text, /^Error: indexer failed: .*\nstderr: fake-graph: warning\nboom\n$/s);
+    const previous = readFileSync(indexPathFor(config), "utf-8");
+    renameSync(repo, `${repo}.away`);
+    assert.deepEqual(await text("index"), err(`Error: Not a directory: ${repo}`));
+    assert.equal(readFileSync(indexPathFor(config), "utf-8"), previous);
+    renameSync(`${repo}.away`, repo);
     assert.deepEqual(await text("list_file_entities", { path: "src/app.py" }), ok(APP_ENTITIES));
-  });
-
-  test("tampered binary is refused at index time", async (t) => {
-    const { config } = await setup(t);
-    const client = await connect(t, { ...config, expectedSha256: "0".repeat(64) });
-    const tampered = client;
-    const r = (await client.callTool({ name: "index", arguments: {} })) as CallResult;
-    assert.equal(r.isError, true);
-    assert.match(r.content[0].text, /^Error: graph binary SHA-256 mismatch\./);
-    const q = (await tampered.callTool({
-      name: "list_file_entities",
-      arguments: { path: "src/app.py" },
-    })) as CallResult;
-    assert.equal(q.isError, true);
-    assert.match(q.content[0].text, /^Error: graph binary SHA-256 mismatch\./);
   });
 
   test("re-index reflects added, changed and deleted files (no stale cache)", async (t) => {
     const { text, repo } = await setup(t);
     await text("index");
     writeFiles(repo, { "src/new.py": "def fresh(): pass\n", "src/util.js": "function only() {}\n" });
-    rmSync(join(repo, "lib.rs"));
+    rmSync(join(repo, "src/app.py"));
     await text("index");
     assert.deepEqual(
       await text("list_file_entities", { path: "src/new.py" }),
@@ -351,7 +340,7 @@ describe("tools", () => {
       await text("list_file_entities", { path: "src/util.js" }),
       ok([{ name: "only", type: "Function", start: 0, end: 0 }]),
     );
-    assert.deepEqual(await text("list_file_entities", { path: "lib.rs" }), err("File not found: lib.rs"));
+    assert.deepEqual(await text("list_file_entities", { path: "src/app.py" }), err("File not found: src/app.py"));
   });
 
   test("index of another repo in the same CODEGRAPH_HOME does not affect this one", async (t) => {
@@ -359,34 +348,23 @@ describe("tools", () => {
     await a.text("index");
     const other = join(tempDir(t), "other");
     writeFiles(other, { "src/app.py": "def different(): pass\n" });
-    const b = await connect(t, configFor(other, a.home, a.fake));
+    const b = await connect(t, configFor(other, a.home));
     await b.callTool({ name: "index", arguments: {} });
     assert.deepEqual(await a.text("list_file_entities", { path: "src/app.py" }), ok(APP_ENTITIES));
   });
 });
 
 describe("determinism and concurrency", () => {
-  test("results are identical whatever order the binary emits nodes, children and links", async (t) => {
-    const { text, fake } = await setup(t);
+  test("re-indexing an unchanged repo gives identical results", async (t) => {
+    const { text } = await setup(t);
     await text("index");
     const baseline = await Promise.all(QUERIES.map(([name, args]) => text(name, args)));
-    for (const seed of [1, 7, 42, 1234, 99999]) {
-      fake.setBehavior({ shuffleSeed: seed });
-      await text("index");
-      const results = await Promise.all(QUERIES.map(([name, args]) => text(name, args)));
-      assert.deepEqual(results, baseline, `seed ${seed}`);
-    }
-  });
-
-  test("dangling links in the binary output are ignored", async (t) => {
-    // The fake adds a Call link from the first entity it parses (trait T in lib.rs) to a missing node.
-    const { text } = await setup(t, { dangling: true });
     await text("index");
-    assert.deepEqual(await text("list_entity_relationships", { path: "lib.rs", name: "T" }), ok([]));
+    assert.deepEqual(await Promise.all(QUERIES.map(([name, args]) => text(name, args))), baseline);
   });
 
   test("concurrent index calls all succeed and leave a valid index", async (t) => {
-    const { text } = await setup(t, { delayMs: 50 });
+    const { text } = await setup(t);
     const results = await Promise.all(Array.from({ length: 5 }, () => text("index")));
     for (const r of results) assert.equal(r.isError, false);
     assert.deepEqual(await text("list_file_entities", { path: "src/app.py" }), ok(APP_ENTITIES));
@@ -404,29 +382,20 @@ describe("determinism and concurrency", () => {
     });
   });
 
-  test("queries during a re-index see the old or the new index, never a broken one", async (t) => {
-    const { text, fake, repo } = await setup(t);
+  test("queries issued around a re-index see the old or the new index, never a broken one", async (t) => {
+    const { text, repo } = await setup(t);
     await text("index");
-    const before = (await text("list_file_entities", { path: "src/app.py" })).text;
+    const query = () => text("list_file_entities", { path: "src/app.py" });
+    const before = (await query()).text;
     writeFiles(repo, { "src/app.py": "def replaced(): pass\n" });
-    fake.setBehavior({ delayMs: 400 });
-
-    let done = false;
-    const indexing = text("index").finally(() => {
-      done = true;
-    });
-    const seen = new Set<string>();
-    while (!done) {
-      const r = await text("list_file_entities", { path: "src/app.py" });
-      assert.equal(r.isError, false, r.text);
-      seen.add(r.text);
-      await new Promise((res) => setTimeout(res, 5));
-    }
-    assert.equal((await indexing).isError, false);
-    const after = (await text("list_file_entities", { path: "src/app.py" })).text;
+    const [indexed, ...results] = await Promise.all([text("index"), ...Array.from({ length: 20 }, query)]);
+    assert.equal(indexed.isError, false);
+    const after = (await query()).text;
     assert.deepEqual(JSON.parse(after), [{ name: "replaced", type: "Function", start: 0, end: 0 }]);
-    for (const s of seen) assert.ok(s === before || s === after, `unexpected intermediate result: ${s}`);
-    assert.ok(seen.has(before), "queries ran while indexing");
+    for (const r of results) {
+      assert.equal(r.isError, false, r.text);
+      assert.ok(r.text === before || r.text === after, `unexpected intermediate result: ${r.text}`);
+    }
   });
 });
 
@@ -436,8 +405,7 @@ describe("graph tools over an embedded store", () => {
     const repo = join(base, "repo");
     writeSampleRepo(repo);
     const home = join(base, "home");
-    const fake = installFakeBinary(home);
-    const config = configFor(repo, home, fake, { CODEGRAPH_BACKEND: "ladybug" });
+    const config = configFor(repo, home, { CODEGRAPH_BACKEND: "ladybug" });
     t.after(() => closeStores());
     const client = await connect(t, config);
     const text = async (name: string, args: Record<string, unknown> = {}) => {
@@ -447,7 +415,7 @@ describe("graph tools over an embedded store", () => {
 
     const indexed = await text("index");
     assert.equal(indexed.isError, false);
-    assert.match(indexed.text, /^Indexed \(forced\) in \d+ms: files=\? entities=\?\nGraph store: nodes=\d+ /);
+    assert.match(indexed.text, /^Indexed \(forced\) in \d+ms: files=2 entities=9\nGraph store: nodes=13 /);
 
     const found = await text("find_entity", { name: "run" });
     assert.equal(found.isError, false);
@@ -478,8 +446,7 @@ describe("graph tools over an embedded store", () => {
     const repo = join(base, "repo");
     writeSampleRepo(repo);
     const home = join(base, "home");
-    const fake = installFakeBinary(home);
-    const config = configFor(repo, home, fake, { CODEGRAPH_BACKEND: "ladybug" });
+    const config = configFor(repo, home, { CODEGRAPH_BACKEND: "ladybug" });
     t.after(() => closeStores());
     const r = await callTool(config, "find_entity", undefined);
     assert.equal(r.isError, true);

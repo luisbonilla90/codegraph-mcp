@@ -30,7 +30,6 @@ function setup(t: T, backend: "ladybug" | "none" = "ladybug", extra: Record<stri
   const config: Config = resolveConfig(
     repo.root,
     { CODEGRAPH_HOME: home, CODEGRAPH_BACKEND: backend, CODEGRAPH_INDEXER: "builtin", ...extra },
-    process.platform,
     os.homedir(),
   );
   const records: Rec[] = [];
@@ -276,7 +275,7 @@ describe("diff_vs_base tool", () => {
     assert.equal(res?.fields.ok, true);
   });
 
-  test("git errors pass through; invalid arguments and the binary indexer are errors", async (t) => {
+  test("git errors pass through; invalid arguments are errors", async (t) => {
     const { repo, config, deps } = setup(t);
     const message = async (args: unknown) => {
       const r = await call(config, deps, args);
@@ -289,13 +288,6 @@ describe("diff_vs_base tool", () => {
     repo.git("checkout", "-q", "--orphan", "island");
     repo.commit("island");
     assert.match(await message({ base: "main" }), /share no history/);
-  });
-
-  test("the binary indexer is refused", async (t) => {
-    const { config, deps } = setup(t);
-    const r = await call({ ...config, indexer: "binary" }, deps, {});
-    assert.equal(r.isError, true);
-    assert.match(r.content[0].text, /needs the builtin indexer/);
   });
 
   test("outside a git repository", async (t) => {

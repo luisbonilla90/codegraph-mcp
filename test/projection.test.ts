@@ -97,8 +97,9 @@ describe("projection helpers", () => {
 });
 
 describe("buildProjection", () => {
-  const graph: Graph & { path: string } = {
+  const graph: Graph & { path: string; generator: string } = {
     path: "/r",
+    generator: "g",
     nodes: [
       { id: "root", name: "", type: "Folder", data: { children: ["f1", "f2"] } },
       { id: "f1", name: "a.ts", type: "File", parent_id: "root", data: { children: ["e1"], isTest: false } },
@@ -145,13 +146,13 @@ describe("buildProjection", () => {
       [{ type: "CALLS", s: "e1", t: "e1", p: { count: 2 } }],
     );
     assert.deepEqual(p.roots, ["root"]);
-    assert.deepEqual(p.meta, { path: "/r", head: "abc", generator: "external-binary", stats: "{}" });
+    assert.deepEqual(p.meta, { path: "/r", head: "abc", generator: "g", stats: "{}" });
   });
 
   test("without history: no git properties, null head", () => {
-    const p = buildProjection({ ...graph, generator: "g", stats: { files: 2 } } as Graph, "r1");
+    const p = buildProjection({ ...graph, stats: { files: 2 } }, "r1");
     assert.equal(p.nodes[1].props.commits, undefined);
     assert.deepEqual(p.meta, { path: "/r", head: null, generator: "g", stats: '{"files":2}' });
-    assert.deepEqual(buildProjection({ nodes: [], links: [] }, "e").meta.path, null);
+    assert.deepEqual(buildProjection({ generator: "g", nodes: [], links: [] }, "e").meta.path, null);
   });
 });

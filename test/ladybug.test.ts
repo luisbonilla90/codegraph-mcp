@@ -27,8 +27,9 @@ storeContract({
   cleanup: async () => {},
 });
 
-const graph = (fn: string): Graph & { path: string } => ({
+const graph = (fn: string): Graph & { path: string; generator: string } => ({
   path: "/r",
+  generator: "g",
   nodes: [
     { id: "root", name: "", type: "Folder", data: {} },
     { id: "f1", name: "a.ts", type: "File", parent_id: "root", data: { isTest: false, external: ["fs"] } },
@@ -164,7 +165,7 @@ describe("LadybugStore", () => {
     const s = new LadybugStore(join(tempDir(t), "lb"));
     try {
       const nodes = Array.from({ length: 5000 }, (_, i) => ({ id: `f${i}`, name: `f${i}.ts`, type: "File", data: {} }));
-      await s.replaceRepo(buildProjection({ path: "/r", nodes, links: [] }, "r"));
+      await s.replaceRepo(buildProjection({ path: "/r", generator: "g", nodes, links: [] }, "r"));
       const sorted = "MATCH (n:CodeNode) RETURN n.name AS name ORDER BY name";
       for (let i = 0; i < 200; i++) {
         assert.equal((await s.searchByName("r", "f1", 5)).length, 5);
@@ -277,7 +278,6 @@ describe("sync coordination (embedded store)", () => {
     const config = resolveConfig(
       repo,
       { CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_REPO_ID: "sync-r", CODEGRAPH_BACKEND: "ladybug" },
-      process.platform,
       os.homedir(),
     );
     t.after(() => closeStores());

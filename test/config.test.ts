@@ -4,8 +4,6 @@ import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
-  DEFAULT_INDEX_TIMEOUT_MS,
-  PINNED_BINARY_SHA256,
   USAGE,
   UsageError,
   expandHome,
@@ -33,118 +31,77 @@ describe("expandHome", () => {
 
 describe("resolveConfig", () => {
   test("defaults", () => {
-    const c = resolveConfig("/repo/./a/../b", {}, "darwin", HOME);
+    const c = resolveConfig("/repo/./a/../b", {}, HOME);
     assert.deepEqual(c, {
       directory: "/repo/b",
       repoId: "b",
-      indexer: "builtin",
       store: { kind: "ladybug", dir: "/home/tester/.codegraph/ladybug" },
       homeDir: "/home/tester/.codegraph",
-      binaryPath: "/home/tester/.codegraph/bin/graph",
-      expectedSha256: PINNED_BINARY_SHA256,
       indexDir: "/home/tester/.codegraph/indexes",
-      viewsDir: "/home/tester/.codegraph/views",
-      useSandbox: true,
-      timeoutMs: DEFAULT_INDEX_TIMEOUT_MS,
       logDir: "/home/tester/.codegraph/logs",
       logLevel: "info",
     });
-    assert.equal(DEFAULT_INDEX_TIMEOUT_MS, 600_000);
   });
 
-  test("env overrides, ~ expansion and lowercase hash", () => {
-    const c = resolveConfig(
-      "~/code",
-      {
-        CODEGRAPH_HOME: "~/cg",
-        CODEGRAPH_BINARY: "~/bin/graph2",
-        CODEGRAPH_BINARY_SHA256: "ABCDEF",
-        CODEGRAPH_SANDBOX: "0",
-        CODEGRAPH_INDEX_TIMEOUT_MS: "1500",
-      },
-      "darwin",
-      HOME,
-    );
+  test("env overrides and ~ expansion", () => {
+    const c = resolveConfig("~/code", { CODEGRAPH_HOME: "~/cg" }, HOME);
     assert.equal(c.directory, "/home/tester/code");
     assert.equal(c.homeDir, "/home/tester/cg");
-    assert.equal(c.binaryPath, "/home/tester/bin/graph2");
-    assert.equal(c.expectedSha256, "abcdef");
     assert.equal(c.indexDir, "/home/tester/cg/indexes");
-    assert.equal(c.viewsDir, "/home/tester/cg/views");
-    assert.equal(c.useSandbox, false);
-    assert.equal(c.timeoutMs, 1500);
   });
 
   test("log settings: defaults, overrides, ~ expansion, base branch", () => {
-    const d = resolveConfig("/r", { CODEGRAPH_HOME: "/cg" }, "linux", HOME);
+    const d = resolveConfig("/r", { CODEGRAPH_HOME: "/cg" }, HOME);
     assert.equal(d.logDir, "/cg/logs");
     assert.equal(d.logLevel, "info");
     assert.equal("baseBranch" in d, false);
     const c = resolveConfig(
       "/r",
       { CODEGRAPH_LOG_DIR: "~/logs/./x", CODEGRAPH_LOG_LEVEL: "debug", CODEGRAPH_BASE_BRANCH: "develop" },
-      "linux",
       HOME,
     );
     assert.equal(c.logDir, "/home/tester/logs/x");
     assert.equal(c.logLevel, "debug");
     assert.equal(c.baseBranch, "develop");
-    assert.equal(resolveConfig("/r", { CODEGRAPH_LOG_LEVEL: "off" }, "linux", HOME).logLevel, "off");
-    assert.equal("baseBranch" in resolveConfig("/r", { CODEGRAPH_BASE_BRANCH: "" }, "linux", HOME), false);
+    assert.equal(resolveConfig("/r", { CODEGRAPH_LOG_LEVEL: "off" }, HOME).logLevel, "off");
+    assert.equal("baseBranch" in resolveConfig("/r", { CODEGRAPH_BASE_BRANCH: "" }, HOME), false);
   });
 
   for (const bad of ["", "INFO", "trace", "verbose"]) {
     test(`rejects CODEGRAPH_LOG_LEVEL=${JSON.stringify(bad)}`, () => {
-      assert.throws(() => resolveConfig("/r", { CODEGRAPH_LOG_LEVEL: bad }, "linux", HOME), UsageError);
+      assert.throws(() => resolveConfig("/r", { CODEGRAPH_LOG_LEVEL: bad }, HOME), UsageError);
     });
   }
 
   test("relative directory resolves against cwd", () => {
-    assert.equal(resolveConfig("some/dir", {}, "darwin", HOME).directory, join(process.cwd(), "some/dir"));
+    assert.equal(resolveConfig("some/dir", {}, HOME).directory, join(process.cwd(), "some/dir"));
   });
 
   test("existing directory is canonicalized (symlinks resolved), so it maps to one index", (t) => {
     const base = tempDir(t);
     mkdirSync(join(base, "real"));
     symlinkSync(join(base, "real"), join(base, "link"));
-    const viaLink = resolveConfig(join(base, "link"), {}, "darwin", HOME);
-    const viaReal = resolveConfig(join(base, "real", "..", "real"), {}, "darwin", HOME);
+    const viaLink = resolveConfig(join(base, "link"), {}, HOME);
+    const viaReal = resolveConfig(join(base, "real", "..", "real"), {}, HOME);
     assert.equal(viaLink.directory, join(base, "real"));
     assert.equal(indexPathFor(viaLink), indexPathFor(viaReal));
   });
-
-  test("binary defaults to <CODEGRAPH_HOME>/bin/graph", () => {
-    assert.equal(resolveConfig("/r", { CODEGRAPH_HOME: "/cg" }, "linux", HOME).binaryPath, "/cg/bin/graph");
-  });
-
-  test("sandbox only on darwin, and only disabled by exactly '0'", () => {
-    assert.equal(resolveConfig("/r", {}, "linux", HOME).useSandbox, false);
-    assert.equal(resolveConfig("/r", { CODEGRAPH_SANDBOX: "0" }, "darwin", HOME).useSandbox, false);
-    assert.equal(resolveConfig("/r", { CODEGRAPH_SANDBOX: "false" }, "darwin", HOME).useSandbox, true);
-    assert.equal(resolveConfig("/r", { CODEGRAPH_SANDBOX: "1" }, "darwin", HOME).useSandbox, true);
-  });
-
-  for (const bad of ["0", "-1", "1.5", "abc", "", "10ms"]) {
-    test(`rejects CODEGRAPH_INDEX_TIMEOUT_MS=${JSON.stringify(bad)}`, () => {
-      assert.throws(() => resolveConfig("/r", { CODEGRAPH_INDEX_TIMEOUT_MS: bad }, "darwin", HOME), UsageError);
-    });
-  }
 });
 
 describe("parseCli", () => {
   test("server mode", () => {
-    const cli = parseCli(["/repo"], {}, "darwin", HOME);
+    const cli = parseCli(["/repo"], {}, HOME);
     assert.equal(cli.mode, "server");
     assert.equal(cli.config.directory, "/repo");
   });
 
   test("index-only with explicit output", () => {
-    const cli = parseCli(["--index-only", "/repo", "~/out.json"], {}, "darwin", HOME);
+    const cli = parseCli(["--index-only", "/repo", "~/out.json"], {}, HOME);
     assert.deepEqual([cli.mode, cli.mode === "index-only" && cli.output], ["index-only", "/home/tester/out.json"]);
   });
 
   test("index-only without output writes to the server's index path", () => {
-    const cli = parseCli(["--index-only", "/repo"], { CODEGRAPH_HOME: "/cg" }, "darwin", HOME);
+    const cli = parseCli(["--index-only", "/repo"], { CODEGRAPH_HOME: "/cg" }, HOME);
     assert.equal(cli.mode, "index-only");
     assert.equal(cli.mode === "index-only" && cli.output, indexPathFor(cli.config));
   });
@@ -152,7 +109,7 @@ describe("parseCli", () => {
   for (const argv of [[], ["a", "b"], ["--index-only"], ["--index-only", "a", "b", "c"], ["--help"]]) {
     test(`usage error for ${JSON.stringify(argv)}`, () => {
       assert.throws(
-        () => parseCli(argv, {}, "darwin", HOME),
+        () => parseCli(argv, {}, HOME),
         (e: unknown) => e instanceof UsageError && e.message === USAGE,
       );
     });
@@ -181,14 +138,33 @@ describe("index path", () => {
 
 describe("indexer and graph store settings", () => {
   const home = "/home/tester";
-  test("indexer selection and repo id", () => {
-    assert.equal(resolveConfig("/r/app", { CODEGRAPH_INDEXER: "binary" }, "linux", home).indexer, "binary");
+  test("CODEGRAPH_INDEXER accepts only builtin", () => {
+    assert.doesNotThrow(() => resolveConfig("/r", { CODEGRAPH_INDEXER: "builtin" }, home));
     assert.throws(
-      () => resolveConfig("/r", { CODEGRAPH_INDEXER: "magic" }, "linux", home),
-      /CODEGRAPH_INDEXER must be/,
+      () => resolveConfig("/r", { CODEGRAPH_INDEXER: "binary" }, home),
+      (e: unknown) =>
+        e instanceof UsageError && e.message === "The external binary indexer was removed: unset CODEGRAPH_INDEXER",
     );
-    assert.equal(resolveConfig("/r/app", { CODEGRAPH_REPO_ID: "custom" }, "linux", home).repoId, "custom");
-    assert.equal(resolveConfig("/", {}, "linux", home).repoId, "root");
+    for (const bad of ["magic", ""]) {
+      assert.throws(() => resolveConfig("/r", { CODEGRAPH_INDEXER: bad }, home), {
+        message: `CODEGRAPH_INDEXER must be "builtin" or unset, got "${bad}"`,
+      });
+    }
+  });
+
+  test("variables of the removed binary indexer are ignored", () => {
+    const env = {
+      CODEGRAPH_BINARY: "/x",
+      CODEGRAPH_BINARY_SHA256: "0",
+      CODEGRAPH_SANDBOX: "0",
+      CODEGRAPH_INDEX_TIMEOUT_MS: "soon",
+    };
+    assert.deepEqual(resolveConfig("/r", env, home), resolveConfig("/r", {}, home));
+  });
+
+  test("repo id", () => {
+    assert.equal(resolveConfig("/r/app", { CODEGRAPH_REPO_ID: "custom" }, home).repoId, "custom");
+    assert.equal(resolveConfig("/", {}, home).repoId, "root");
   });
 
   test("graph store selection", (t) => {
@@ -205,12 +181,12 @@ describe("indexer and graph store settings", () => {
     });
     assert.throws(() => resolveStore({ CODEGRAPH_BACKEND: "neo4j" }, cgHome), /CODEGRAPH_BACKEND must be one of/);
     assert.throws(() => resolveStore({ CODEGRAPH_BACKEND: "kuzu" }, cgHome), /CODEGRAPH_BACKEND must be one of/);
-    const c = resolveConfig("/r", { CODEGRAPH_BACKEND: "ladybug", CODEGRAPH_HOME: tempDir(t) }, "linux", home);
+    const c = resolveConfig("/r", { CODEGRAPH_BACKEND: "ladybug", CODEGRAPH_HOME: tempDir(t) }, home);
     assert.equal(c.store?.kind, "ladybug");
   });
 
   test("--sync parsing", () => {
-    assert.equal(parseCli(["--sync", "/r"], {}, "linux", home).mode, "sync");
-    assert.throws(() => parseCli(["--sync"], {}, "linux", home), UsageError);
+    assert.equal(parseCli(["--sync", "/r"], {}, home).mode, "sync");
+    assert.throws(() => parseCli(["--sync"], {}, home), UsageError);
   });
 });

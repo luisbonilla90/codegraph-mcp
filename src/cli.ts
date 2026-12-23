@@ -1,6 +1,5 @@
 import { existsSync, statSync } from "node:fs";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { verifyBinary } from "./binary.ts";
 import { type Config, UsageError, parseCli } from "./config.ts";
 import { runIndexer } from "./indexer.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
@@ -10,7 +9,6 @@ import { defaultSyncDeps, ensureFresh } from "./sync.ts";
 
 export type MainDeps = {
   env: Record<string, string | undefined>;
-  platform: string;
   homedir: string;
   log: (line: string) => void;
   /** Attaches the server to its transport (stdio in production). */
@@ -33,7 +31,7 @@ export type ShutdownReason = "stdin" | "SIGINT" | "SIGTERM";
 export async function main(argv: readonly string[], deps: MainDeps): Promise<number | null> {
   let logger: Logger = NOOP_LOGGER;
   try {
-    const cli = parseCli(argv, deps.env, deps.platform, deps.homedir);
+    const cli = parseCli(argv, deps.env, deps.homedir);
     const { config } = cli;
     logger = deps.createLogger(config);
 
@@ -81,18 +79,14 @@ export async function main(argv: readonly string[], deps: MainDeps): Promise<num
       stop(reason);
       await closeStores();
     });
-    if (config.indexer === "binary") verifyBinary(config.binaryPath, config.expectedSha256); // fail fast; no network
     await deps.connect(server);
     logEvent(logger, "info", "server.start", {
-      indexer: config.indexer,
       store: config.store?.kind ?? "off",
       logLevel: logger.level,
       logDir: config.logDir,
     });
     deps.log(
-      config.indexer === "binary"
-        ? `MCP Server CodeGraph (hardened) on stdio. sandbox=${config.useSandbox ? "on" : "off"}`
-        : `MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=${config.repoId} store=${config.store?.kind ?? "off"}`,
+      `MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=${config.repoId} store=${config.store?.kind ?? "off"}`,
     );
     return null; // the logger lives until the server closes
   } catch (error) {

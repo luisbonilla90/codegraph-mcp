@@ -3,12 +3,6 @@ import { realpathSync } from "node:fs";
 import { basename, join, normalize, resolve } from "node:path";
 import { LOG_LEVELS, type LogLevel } from "./logger.ts";
 
-// SHA-256 of https://github.com/CartographAI/graph/releases/download/v0.1.0/graph
-// (Mach-O arm64), verified 2026-11-17. Override only if you build/verify your own binary.
-export const PINNED_BINARY_SHA256 = "bb6048a639c39a8f83cf8be5b5744289229843e7d39b7bffa04f4501ab9f1c8d";
-
-export const DEFAULT_INDEX_TIMEOUT_MS = 10 * 60 * 1000;
-
 export const USAGE = [
   "Usage: codegraph-mcp <directory>",
   "       codegraph-mcp --index-only <directory> [<output.json>]",
@@ -17,8 +11,6 @@ export const USAGE = [
 
 export class UsageError extends Error {}
 
-export type IndexerKind = "builtin" | "binary";
-
 export type StoreConfig = { kind: "ladybug"; dir: string };
 
 export type Config = {
@@ -26,18 +18,11 @@ export type Config = {
   directory: string;
   /** Logical repository id (CODEGRAPH_REPO_ID, default: directory basename). Part of every node id. */
   repoId: string;
-  /** "builtin" (in-process TypeScript-compiler indexer, default) or "binary" (pinned external `graph`). */
-  indexer: IndexerKind;
   /** Graph store (LadybugDB); undefined with CODEGRAPH_BACKEND=none (JSON index only). */
   store?: StoreConfig;
-  /** CODEGRAPH_HOME: holds bin/, indexes/ and views/. */
+  /** CODEGRAPH_HOME: holds indexes/, ladybug/ and logs/. */
   homeDir: string;
-  binaryPath: string;
-  expectedSha256: string;
   indexDir: string;
-  viewsDir: string;
-  useSandbox: boolean;
-  timeoutMs: number;
   /** CODEGRAPH_LOG_DIR (default $CODEGRAPH_HOME/logs): absolute directory of the JSONL operational logs. */
   logDir: string;
   /** CODEGRAPH_LOG_LEVEL (default info). */
@@ -94,24 +79,14 @@ function canonical(filepath: string): string {
   }
 }
 
-export function resolveConfig(
-  directoryArg: string,
-  env: Record<string, string | undefined>,
-  platform: string,
-  homedir: string,
-): Config {
+export function resolveConfig(directoryArg: string, env: Record<string, string | undefined>, homedir: string): Config {
   const homeDir = absolute(env.CODEGRAPH_HOME ?? "~/.codegraph", homedir);
-  const timeoutRaw = env.CODEGRAPH_INDEX_TIMEOUT_MS;
-  let timeoutMs = DEFAULT_INDEX_TIMEOUT_MS;
-  if (timeoutRaw !== undefined) {
-    if (!/^[1-9]\d*$/.test(timeoutRaw)) {
-      throw new UsageError(`CODEGRAPH_INDEX_TIMEOUT_MS must be a positive integer, got "${timeoutRaw}"`);
-    }
-    timeoutMs = Number(timeoutRaw);
+  const indexer = env.CODEGRAPH_INDEXER;
+  if (indexer === "binary") {
+    throw new UsageError("The external binary indexer was removed: unset CODEGRAPH_INDEXER");
   }
-  const indexer = env.CODEGRAPH_INDEXER ?? "builtin";
-  if (indexer !== "builtin" && indexer !== "binary") {
-    throw new UsageError(`CODEGRAPH_INDEXER must be "builtin" or "binary", got "${indexer}"`);
+  if (indexer !== undefined && indexer !== "builtin") {
+    throw new UsageError(`CODEGRAPH_INDEXER must be "builtin" or unset, got "${indexer}"`);
   }
   const logLevel = env.CODEGRAPH_LOG_LEVEL ?? "info";
   if (!(LOG_LEVELS as readonly string[]).includes(logLevel)) {
@@ -121,39 +96,28 @@ export function resolveConfig(
   return {
     directory,
     repoId: env.CODEGRAPH_REPO_ID || basename(directory) || "root",
-    indexer,
     store: resolveStore(env, homeDir, homedir),
     homeDir,
-    binaryPath: absolute(env.CODEGRAPH_BINARY ?? join(homeDir, "bin", "graph"), homedir),
-    expectedSha256: (env.CODEGRAPH_BINARY_SHA256 ?? PINNED_BINARY_SHA256).toLowerCase(),
     indexDir: join(homeDir, "indexes"),
-    viewsDir: join(homeDir, "views"),
-    useSandbox: platform === "darwin" && env.CODEGRAPH_SANDBOX !== "0",
-    timeoutMs,
     logDir: absolute(env.CODEGRAPH_LOG_DIR ?? join(homeDir, "logs"), homedir),
     logLevel: logLevel as LogLevel,
     ...(env.CODEGRAPH_BASE_BRANCH ? { baseBranch: env.CODEGRAPH_BASE_BRANCH } : {}),
   };
 }
 
-export function parseCli(
-  argv: readonly string[],
-  env: Record<string, string | undefined>,
-  platform: string,
-  homedir: string,
-): Cli {
+export function parseCli(argv: readonly string[], env: Record<string, string | undefined>, homedir: string): Cli {
   if (argv[0] === "--index-only") {
     if (argv.length !== 2 && argv.length !== 3) throw new UsageError(USAGE);
-    const config = resolveConfig(argv[1], env, platform, homedir);
+    const config = resolveConfig(argv[1], env, homedir);
     const output = argv.length === 3 ? absolute(argv[2], homedir) : indexPathFor(config);
     return { mode: "index-only", config, output };
   }
   if (argv[0] === "--sync") {
     if (argv.length !== 2) throw new UsageError(USAGE);
-    return { mode: "sync", config: resolveConfig(argv[1], env, platform, homedir) };
+    return { mode: "sync", config: resolveConfig(argv[1], env, homedir) };
   }
   if (argv.length !== 1 || argv[0].startsWith("--")) throw new UsageError(USAGE);
-  return { mode: "server", config: resolveConfig(argv[0], env, platform, homedir) };
+  return { mode: "server", config: resolveConfig(argv[0], env, homedir) };
 }
 
 export function repoHash(directory: string): string {
