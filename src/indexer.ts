@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { ensureIndexDir, writeIndex } from "./access/index-access.ts";
 import type { Config } from "./config.ts";
-import { writeFileAtomic } from "./fsutil.ts";
 import { buildIndexAsync } from "./ts-indexer.ts";
 
 export type IndexerResult = { stdout: string; stderr: string };
@@ -13,9 +13,9 @@ export async function runIndexer(config: Config, output: string): Promise<Indexe
   if (!existsSync(config.directory) || !statSync(config.directory).isDirectory()) {
     throw new Error(`Not a directory: ${config.directory}`);
   }
-  mkdirSync(config.indexDir, { recursive: true, mode: 0o700 });
+  ensureIndexDir(config);
   const graph = await buildIndexAsync(config.directory, config.repoId);
-  writeFileAtomic(output, JSON.stringify(graph));
+  writeIndex(output, graph);
   const s = graph.stats;
   const links = Object.entries(s.links)
     .map(([k, v]) => `${k}=${v}`)

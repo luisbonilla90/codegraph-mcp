@@ -15,14 +15,8 @@ import {
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import {
-  baseIndexPathFor,
-  ensureBaseIndex,
-  gcBaseIndexes,
-  readSourceBlobs,
-  treeInput,
-  workTreeDirty,
-} from "../src/base-index.ts";
+import { baseIndexPathFor, gcBaseIndexes } from "../src/access/index-access.ts";
+import { ensureBaseIndex, readSourceBlobs, treeInput, workTreeDirty } from "../src/base-index.ts";
 import { type Config, resolveConfig } from "../src/config.ts";
 import type { BuiltinGraph } from "../src/contracts/graph.ts";
 import { type TreeEntry, listTree } from "../src/git.ts";
@@ -186,7 +180,7 @@ describe("ensureBaseIndex", () => {
   test("untracked and modified files are invisible; a file deleted in the work tree is still indexed", async (t) => {
     const { repo, config, head } = setup(t);
     const before = noMs((await ensureBaseIndex(config, head)).graph);
-    rmSync(baseIndexPathFor(config, head));
+    rmSync(baseIndexPathFor(config, head, GENERATOR));
     writeFiles(repo.root, {
       "src/untracked.ts": "export function untracked() {}\n",
       "src/a.ts": "export function renamed() { return 1; }\nexport function more() {}\n",
@@ -256,7 +250,7 @@ describe("ensureBaseIndex", () => {
     const { config, head } = setup(t);
     const { events, logger } = recorder();
     const first = await ensureBaseIndex(config, head, logger);
-    const path = baseIndexPathFor(config, head);
+    const path = baseIndexPathFor(config, head, GENERATOR);
     assert.equal(fileMode(path), 0o600);
     assert.ok(
       path.endsWith(`${GENERATOR.replace("/", "-")}.json`) &&
@@ -277,7 +271,7 @@ describe("ensureBaseIndex", () => {
 
   test("a corrupt or mismatching cache is rebuilt", async (t) => {
     const { config, head } = setup(t);
-    const path = baseIndexPathFor(config, head);
+    const path = baseIndexPathFor(config, head, GENERATOR);
     const good = (await ensureBaseIndex(config, head)).graph;
     const variants: unknown[] = [
       "not json{",
@@ -305,7 +299,7 @@ describe("ensureBaseIndex", () => {
     for (const [i, sha] of shas.entries()) {
       await ensureBaseIndex(config, sha);
       const when = new Date(Date.now() - (shas.length - i) * 60_000);
-      utimesSync(baseIndexPathFor(config, sha), when, when);
+      utimesSync(baseIndexPathFor(config, sha, GENERATOR), when, when);
     }
     // The last build ran GC before its mtime was aged; re-touch the oldest through a hit.
     await ensureBaseIndex(config, shas[0]).catch(() => undefined);
@@ -341,7 +335,7 @@ describe("ensureBaseIndex", () => {
 
   test("rejects non-hex shas and unknown commits", async (t) => {
     const { config } = setup(t);
-    assert.throws(() => baseIndexPathFor(config, "../../etc/passwd"), /full hex/);
+    assert.throws(() => baseIndexPathFor(config, "../../etc/passwd", GENERATOR), /full hex/);
     await assert.rejects(ensureBaseIndex(config, "main"), /full hex/);
     await assert.rejects(ensureBaseIndex(config, "0".repeat(40)), /cannot list the tree/);
   });
@@ -366,11 +360,11 @@ describe("readSourceBlobs", () => {
 describe("gcBaseIndexes", () => {
   test("returns [] without an index dir and removes only this repo's base indexes", (t) => {
     const { config } = setup(t);
-    assert.deepEqual(gcBaseIndexes(config), []);
+    assert.deepEqual(gcBaseIndexes(config, 3), []);
     mkdirSync(config.indexDir, { recursive: true });
     const hash = readdirSync(config.indexDir);
     assert.deepEqual(hash, []);
-    const mine = baseIndexPathFor(config, "a".repeat(40)).replace("a".repeat(40), "");
+    const mine = baseIndexPathFor(config, "a".repeat(40), GENERATOR).replace("a".repeat(40), "");
     const prefix = mine.slice(0, mine.indexOf(".base-") + 6);
     const names = ["1", "2", "3", "4"].map((n) => `${prefix}${n}.x.json`);
     names.forEach((p, i) => {

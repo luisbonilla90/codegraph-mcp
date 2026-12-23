@@ -6,12 +6,13 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { statePathFor } from "../src/access/index-access.ts";
 import { type Config, type StoreConfig, resolveConfig } from "../src/config.ts";
 import type { GraphStore } from "../src/contracts/store.ts";
 import { cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "../src/queries.ts";
 import { NO_STORE_MESSAGE, callTool } from "../src/server.ts";
 import { closeStores, openStore } from "../src/stores.ts";
-import { ensureFresh, resetFreshness, statePathFor } from "../src/sync.ts";
+import { ensureFresh, resetFreshness } from "../src/sync.ts";
 import { buildIndex } from "../src/ts-indexer.ts";
 import { readJson, writeFiles } from "./helpers.ts";
 
