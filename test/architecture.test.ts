@@ -43,7 +43,6 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
     "graph-store": ["ladybug.ts", "stores.ts", "projection.ts", "query-guard.ts"],
     index: ["graph.ts"],
     repository: ["git.ts", "walk.ts", "base.ts"],
-    "binary-indexer": ["binary.ts", "sandbox.ts", "mirror.ts"],
   },
   utilities: {
     utilities: ["compare.ts", "fsutil.ts", "logger.ts", "config.ts"],
@@ -65,7 +64,6 @@ const MAY_IMPORT: Record<Layer, Layer[]> = {
 
 // Known violations. This list may only shrink: never add an entry to make a change pass.
 const BASELINE: string[] = [
-  "cli.ts -> binary.ts",
   "cli.ts -> stores.ts",
   "projection.ts -> git.ts",
   "projection.ts -> graph.ts",
@@ -238,7 +236,7 @@ describe("src architecture", () => {
 
 test("the public tool contract matches the fixture", async (t) => {
   const env = { CODEGRAPH_HOME: tempDir(t), CODEGRAPH_BACKEND: "none" };
-  const server = createServer(resolveConfig(tempDir(t), env, process.platform, os.homedir()));
+  const server = createServer(resolveConfig(tempDir(t), env, os.homedir()));
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0" });

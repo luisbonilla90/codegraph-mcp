@@ -177,7 +177,6 @@ dist
 # codegraph artefacts (never commit)
 .mcp.json
 index.json
-bin/
 
 # local SonarQube
 .sonar/

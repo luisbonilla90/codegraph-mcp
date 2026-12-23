@@ -13,7 +13,7 @@ import type { GraphStore } from "../src/store.ts";
 import { closeStores, openStore } from "../src/stores.ts";
 import { ensureFresh, resetFreshness, statePathFor } from "../src/sync.ts";
 import { buildIndex } from "../src/ts-indexer.ts";
-import { envFor, installFakeBinary, readJson, tempDir, writeFiles } from "./helpers.ts";
+import { readJson, writeFiles } from "./helpers.ts";
 
 export type Backend = {
   name: string;
@@ -60,12 +60,7 @@ export function storeContract(b: Backend): void {
       const repo = join(base, "repo");
       writeFiles(repo, REPO_FILES);
       config = {
-        ...resolveConfig(
-          repo,
-          { CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_REPO_ID: repoId },
-          process.platform,
-          os.homedir(),
-        ),
+        ...resolveConfig(repo, { CODEGRAPH_HOME: join(base, "home"), CODEGRAPH_REPO_ID: repoId }, os.homedir()),
         store: b.storeConfig(base),
       };
       g = await openStore(config.store as StoreConfig);
@@ -263,23 +258,6 @@ export function storeContract(b: Backend): void {
       git("commit", "-q", "-m", "x");
       resetFreshness();
       assert.equal((await ensureFresh(config)).reason, "HEAD moved");
-    });
-
-    test("binary indexer mode syncs through the external binary", async (t) => {
-      const home = join(tempDir(t), "home");
-      const fake = installFakeBinary(home);
-      const binConfig = {
-        ...resolveConfig(
-          config.directory,
-          envFor(home, fake, { CODEGRAPH_REPO_ID: repoId }),
-          process.platform,
-          os.homedir(),
-        ),
-        store: config.store,
-      };
-      const r = await ensureFresh(binConfig, { force: true });
-      assert.equal(r.status, "reindexed");
-      assert.ok((r.projection?.nodes ?? 0) > 0);
     });
 
     test("graph tools without a store explain how to configure one", async () => {

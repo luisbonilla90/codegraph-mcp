@@ -33,11 +33,6 @@ export async function diffVsBase(
   args: { base?: string; maxItems?: number },
   deps: ServerDeps,
 ): Promise<DiffVsBaseResult> {
-  if (config.indexer === "binary") {
-    throw new Error(
-      "diff_vs_base needs the builtin indexer (CODEGRAPH_INDEXER=builtin); the binary indexer is not supported.",
-    );
-  }
   const t0 = Date.now();
   const base = await resolveBase(config.directory, { base: args.base, envBase: config.baseBranch });
   await ensureFresh(config, { recheck: true }, syncDeps(deps));

@@ -3,8 +3,6 @@ import { join } from "node:path";
 import { type Config, type StoreConfig, indexPathFor, repoHash } from "./config.ts";
 import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { gitHead, readHistory } from "./git.ts";
-import type { Graph } from "./graph.ts";
-import { runIndexer } from "./indexer.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { type ProjectionStats, buildProjection, projectionStats } from "./projection.ts";
 import type { GraphStore } from "./store.ts";
@@ -133,11 +131,10 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
         indexExists = false;
       }
 
-      const generator = config.indexer === "builtin" ? GENERATOR : "external-binary";
       let reason: string | undefined;
       if (force) reason = "forced";
       else if (!prev || !indexExists) reason = "no previous index";
-      else if (prev.generator !== generator || prev.repoId !== config.repoId) reason = "indexer changed";
+      else if (prev.generator !== GENERATOR || prev.repoId !== config.repoId) reason = "indexer changed";
       else if (!sameManifest(prev.manifest, manifest)) reason = "files changed";
       else if (prev.head !== head) reason = "HEAD moved";
       else if (prev.store !== target) reason = "graph store changed";
@@ -153,16 +150,9 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
       }
 
       const tBuild = deps.now();
-      let graph: Graph & { stats?: { entities?: number; files?: number } };
-      if (config.indexer === "builtin") {
-        graph = await buildIndexAsync(config.directory, config.repoId);
-        writeFileAtomic(indexPath, JSON.stringify(graph));
-      } else {
-        await runIndexer(config, indexPath);
-        graph = JSON.parse(readFileSync(indexPath, "utf-8"));
-      }
-      const files = graph.stats?.files;
-      const entities = graph.stats?.entities;
+      const graph = await buildIndexAsync(config.directory, config.repoId);
+      writeFileAtomic(indexPath, JSON.stringify(graph));
+      const { files, entities } = graph.stats;
       logEvent(logger, "info", "index.build", {
         files,
         entities,
@@ -186,7 +176,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
       }
       const state: State = {
         version: STATE_VERSION,
-        generator,
+        generator: GENERATOR,
         repoId: config.repoId,
         manifest,
         head,

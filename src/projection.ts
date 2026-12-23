@@ -124,7 +124,7 @@ export function nodeProperties(n: GraphNode, repo: string, fileName: string | un
 
 /** Builds the projection of one repo's index (plus optional git history). Deterministic. */
 export function buildProjection(
-  graph: Graph & { path?: string; generator?: string; stats?: unknown },
+  graph: Graph & { path?: string; generator: string; stats?: unknown },
   repo: string,
   history?: GitHistory,
 ): Projection {
@@ -178,7 +178,7 @@ export function buildProjection(
     meta: {
       path: graph.path ?? null,
       head: history?.head ?? null,
-      generator: graph.generator ?? "external-binary",
+      generator: graph.generator,
       stats: JSON.stringify(graph.stats ?? {}),
     },
   };

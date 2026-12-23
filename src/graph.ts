@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 
-// Graph format written by the external `graph` binary (only the fields used here).
+// Graph format of the JSON index (only the fields used here).
 export type GraphNode = {
   id: string;
   name?: string;
@@ -37,8 +37,8 @@ export function loadGraph(indexPath: string): Graph {
   return g as Graph;
 }
 
-// The binary emits nodes, children and links in a different order on every run, so all
-// results are sorted. Output for the same repository is therefore byte-for-byte stable.
+// All results are sorted, so they do not depend on the order of nodes, children and links in the
+// index. Output for the same repository is therefore byte-for-byte stable.
 function compareValues(a: unknown, b: unknown): number {
   if (a === b) return 0;
   if (a === undefined || a === null) return 1;

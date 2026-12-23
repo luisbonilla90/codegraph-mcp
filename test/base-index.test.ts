@@ -59,7 +59,7 @@ const FILES: Record<string, string> = {
 
 function cfg(root: string, home: string, extra: Record<string, string> = {}): Config {
   const env = { CODEGRAPH_HOME: home, CODEGRAPH_BACKEND: "none", CODEGRAPH_INDEXER: "builtin", ...extra };
-  return resolveConfig(root, env, process.platform, os.homedir());
+  return resolveConfig(root, env, os.homedir());
 }
 
 function setup(t: T, files: Record<string, string> = FILES) {

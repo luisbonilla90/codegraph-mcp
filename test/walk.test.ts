@@ -194,6 +194,71 @@ describe("walkSources", () => {
     );
   });
 
+  test("dot directories are excluded at any depth, dot files are kept", (t) => {
+    const root = tempDir(t);
+    writeFiles(root, {
+      "src/.eslintrc.js": "module.exports = {};\n",
+      "src/.cache/x.ts": "export {};\n",
+      "src/deep/.git/hook.js": "x\n",
+      "src/deep/ok.ts": "export {};\n",
+    });
+    assert.deepEqual(
+      walkSources(root, false).files.map((f) => f.rel),
+      ["src/.eslintrc.js", "src/deep/ok.ts"],
+    );
+  });
+
+  for (const useGit of [false, true]) {
+    test(`symlinks into dot directories or to files outside the repo are skipped (git: ${useGit})`, (t) => {
+      const base = tempDir(t);
+      const root = join(base, "repo");
+      writeFiles(root, { ".hidden/x.ts": "export {};\n", "a.ts": "export {};\n", "real/b.ts": "export {};\n" });
+      writeFiles(base, { "secret.ts": "export {};\n" });
+      symlinkSync(join(base, "secret.ts"), join(root, "secret.ts"));
+      symlinkSync(".hidden/x.ts", join(root, "file-link.ts"));
+      symlinkSync(".hidden", join(root, "visible-dir"));
+      symlinkSync("real", join(root, ".dotlink"));
+      if (useGit) execFileSync("git", ["init", "-q", root]);
+      assert.deepEqual(
+        walkSources(root, useGit).files.map((f) => f.rel),
+        ["a.ts", "real/b.ts"],
+      );
+    });
+  }
+
+  test("a dot-named symlink to a file is kept, like a dot file", (t) => {
+    const root = tempDir(t);
+    writeFiles(root, { "source.txt": "export const a = 1;\n" });
+    symlinkSync("source.txt", join(root, ".alias.ts"));
+    assert.deepEqual(
+      walkSources(root, false).files.map((f) => f.rel),
+      [".alias.ts"],
+    );
+  });
+
+  test("self-referencing links and mutual directory cycles terminate", (t) => {
+    const root = tempDir(t);
+    writeFiles(root, { "a/b/c.ts": "export {};\n", "x/y.ts": "export {};\n" });
+    symlinkSync("loop.ts", join(root, "loop.ts"));
+    symlinkSync("../..", join(root, "a/b/root"));
+    symlinkSync("../x", join(root, "a/to-x"));
+    symlinkSync("../a", join(root, "x/to-a"));
+    assert.deepEqual(
+      walkSources(root, false).files.map((f) => f.rel),
+      ["a/b/c.ts", "x/y.ts"],
+    );
+  });
+
+  test("works when the repo root itself is reached through a symlink", (t) => {
+    const base = tempDir(t);
+    writeFiles(base, { "real/a.ts": "export {};\n", "real/sub/b.ts": "export {};\n" });
+    symlinkSync(join(base, "real"), join(base, "linked"));
+    assert.deepEqual(
+      walkSources(join(base, "linked"), false).files.map((f) => f.rel),
+      ["a.ts", "sub/b.ts"],
+    );
+  });
+
   test("looksMinified", (t) => {
     const root = tempDir(t);
     writeFiles(root, { "a.js": "short\nlines\n", "b.js": "z".repeat(MINIFIED_LINE_CHARS + 5) });

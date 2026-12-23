@@ -605,7 +605,6 @@ describe("python inheritance and override", () => {
         CODEGRAPH_BACKEND: "ladybug",
         CODEGRAPH_INDEXER: "builtin",
       },
-      process.platform,
       homedir(),
     );
     t.after(() => closeStores());
@@ -690,7 +689,6 @@ describe("python test flags", () => {
         CODEGRAPH_BACKEND: "ladybug",
         CODEGRAPH_INDEXER: "builtin",
       },
-      process.platform,
       homedir(),
     );
     t.after(() => closeStores());

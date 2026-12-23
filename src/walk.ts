@@ -3,9 +3,11 @@ import { type Dirent, closeSync, lstatSync, openSync, readSync, readdirSync, rea
 import { extname, join, relative, sep } from "node:path";
 import { gitEnv } from "./git.ts";
 
-// Source discovery for the builtin indexer. Same safety rules as mirror.ts (dot
-// directories skipped, symlinks only when they resolve inside the repo and outside dot
-// directories, cycles cut) plus dependency/build directories and a per-file size cap.
+// Source discovery for the builtin indexer. Safety rules, so nothing outside the indexed tree can
+// leak into the index: dot directories are skipped (dot files are kept), symlinks are followed only
+// when they resolve inside the repo and outside dot directories, broken links and cycles are cut, and
+// anything that is not a file or directory (sockets, FIFOs) is ignored. Dependency/build directories
+// are also skipped and file size is capped.
 
 export const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".pyi"]);
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Removed: the optional external `graph` binary indexer (macOS arm64) and `scripts/install-binary.sh`, so Rust is no longer
+  indexable. `CODEGRAPH_INDEXER` accepts only `builtin` (any other value is an error); `CODEGRAPH_BINARY`,
+  `CODEGRAPH_BINARY_SHA256`, `CODEGRAPH_SANDBOX` and `CODEGRAPH_INDEX_TIMEOUT_MS` are ignored.
+  If you used it, run `codegraph-mcp --sync <directory>` once per repository to replace its old index.
+
 ## 0.4.0
 
 - First release on npm: `npm install -g --allow-scripts=@ladybugdb/core @luisbonilla90/codegraph-mcp`.

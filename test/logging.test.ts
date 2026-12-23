@@ -48,7 +48,6 @@ function configAt(t: TestContext, backend: "ladybug" | "none" = "ladybug"): Conf
       CODEGRAPH_BACKEND: backend,
       CODEGRAPH_INDEXER: "builtin",
     },
-    process.platform,
     os.homedir(),
   );
 }

@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { indexPathFor, resolveConfig } from "../src/config.ts";
-import { ROOT, envFor, fileMode, gitRepo, installFakeBinary, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
+import { ROOT, envFor, fileMode, gitRepo, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 
 const run = promisify(execFile);
 // A process that hangs (e.g. starts serving when it should have refused) fails fast instead of blocking the suite.
@@ -28,9 +28,8 @@ function setup(t: TestContext) {
   const repo = join(base, "repo");
   writeSampleRepo(repo);
   const home = join(base, "home");
-  const fake = installFakeBinary(home);
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: base, ...envFor(home, fake) };
-  return { base, repo, home, fake, env };
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: base, ...envFor(home) };
+  return { base, repo, home, env };
 }
 
 async function runDist(args: string[], env: Record<string, string>) {
@@ -81,15 +80,13 @@ describe("stdio server (dist/index.js)", () => {
       content: [{ type: "text", text: "File not found: nope.py" }],
       isError: true,
     });
-    const config = resolveConfig(repo, env, process.platform, env.HOME);
-    assert.deepEqual(await call("index"), {
-      content: [
-        {
-          type: "text",
-          text: `Indexed.\nstdout: fake-graph: indexing ${repo} -> ${indexPathFor(config)}\n\nstderr: fake-graph: warning\n`,
-        },
-      ],
-    });
+    const config = resolveConfig(repo, env, env.HOME);
+    const indexed = await call("index");
+    assert.equal(indexed.isError, undefined);
+    assert.match(
+      indexed.content[0].text,
+      /^Indexed\.\nstdout: files=2 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=\d+\nstderr: $/,
+    );
     const entities = JSON.parse((await call("list_file_entities", { path: "src/util.js" })).content[0].text);
     assert.deepEqual(entities, [
       { name: "foo", type: "Function", start: 0, end: 0 },
@@ -105,7 +102,7 @@ describe("stdio server (dist/index.js)", () => {
         type: "Inheritance",
         source: { name: "Circle", type: "Class", start: 3, end: 3, file: "src/util.js" },
         target: { name: "Shape", type: "Class", start: 2, end: 2, file: "src/util.js" },
-        data: { inheritance: "Shape" },
+        data: { count: 1 },
       },
     ]);
     assert.deepEqual(await call("list_file_entities", { path: ".hidden/secret.py" }), {
@@ -116,7 +113,7 @@ describe("stdio server (dist/index.js)", () => {
     // Index lives outside the repo, private, named by hash.
     assert.equal(fileMode(indexPathFor(config)), 0o600);
     assert.ok(!existsSync(join(repo, "index.json")));
-    assert.match(stderr.join(""), /MCP Server CodeGraph \(hardened\) on stdio\. sandbox=(on|off)/);
+    assert.match(stderr.join(""), /MCP Server CodeGraph \(hardened\) on stdio\. indexer=builtin repo=repo store=off/);
   });
 
   test("concurrent requests over one stdio connection", async (t) => {
@@ -175,12 +172,14 @@ describe("stdio server (dist/index.js)", () => {
     );
   });
 
-  test("bad binary exits 1 before serving", async (t) => {
+  test("the removed binary indexer exits 1 before serving", async (t) => {
     const { repo, env } = setup(t);
-    const r = await runDist([repo], { ...env, CODEGRAPH_BINARY_SHA256: "0".repeat(64) });
-    assert.equal(r.code, 1);
-    assert.equal(r.stdout, "");
-    assert.match(r.stderr, /^Fatal: graph binary SHA-256 mismatch\./);
+    const r = await runDist([repo], { ...env, CODEGRAPH_INDEXER: "binary" });
+    assert.deepEqual(r, {
+      code: 1,
+      stdout: "",
+      stderr: "The external binary indexer was removed: unset CODEGRAPH_INDEXER\n",
+    });
   });
 
   test("--index-only writes the index and exits 0", async (t) => {
@@ -193,11 +192,10 @@ describe("stdio server (dist/index.js)", () => {
   });
 
   test("--index-only failure exits 1", async (t) => {
-    const { base, repo, env, fake } = setup(t);
-    fake.setBehavior({ mode: "garbage" });
-    const r = await runDist(["--index-only", repo, join(base, "out.json")], env);
+    const { base, repo, env } = setup(t);
+    const r = await runDist(["--index-only", repo, join(base, "missing", "out.json")], env);
     assert.equal(r.code, 1);
-    assert.equal(r.stderr, "Fatal: indexer produced invalid JSON\n");
+    assert.match(r.stderr, /^Fatal: ENOENT: /);
   });
 });
 
@@ -231,20 +229,22 @@ await import(${JSON.stringify(DIST)});
 
   test("indexes into CODEGRAPH_HOME where the server looks it up", async (t) => {
     const { base, repo, home, env } = setup(t);
+    mkdirSync(home);
     writeFileSync(join(home, "codegraph-mcp.tgz"), "");
     const node = fakeNode(t, base);
     const r = await runScript([repo], { ...env, CODEGRAPH_NODE: node });
     assert.equal(r.code, 0, r.stderr);
-    const config = resolveConfig(repo, env, process.platform, env.HOME);
+    const config = resolveConfig(repo, env, env.HOME);
     assert.equal((readJson(indexPathFor(config)) as { path: string }).path, repo);
   });
 
   test("relative directory is resolved against the caller's cwd", async (t) => {
     const { base, repo, home, env } = setup(t);
+    mkdirSync(home);
     writeFileSync(join(home, "codegraph-mcp.tgz"), "");
     const r = await runScript(["repo"], { ...env, CODEGRAPH_NODE: fakeNode(t, base) }, base);
     assert.equal(r.code, 0, r.stderr);
-    assert.ok(existsSync(indexPathFor(resolveConfig(repo, env, process.platform, env.HOME))));
+    assert.ok(existsSync(indexPathFor(resolveConfig(repo, env, env.HOME))));
   });
 
   test("usage", async (t) => {
