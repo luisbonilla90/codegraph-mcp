@@ -3,7 +3,8 @@ import { moduleOf } from "./projection.ts";
 
 // Structural diff of two index graphs (base vs head). Pure and deterministic: no I/O, no
 // source code, nothing depends on node/link order, ids or timestamps. Entities are matched
-// by (file, kind, qname, ordinal among homonyms ordered by start line), never by id.
+// by (file, kind, qname), never by id; homonyms are paired by their signature and body hashes,
+// then by order of start line. A paired entity whose hashes differ is modified.
 
 export type DiffRef = { file: string; kind: string; qname: string; line?: number };
 export type EdgeCounts = { added: number; removed: number };
@@ -15,11 +16,13 @@ export type EdgeGroup = {
   sources: DiffRef[];
 };
 export type Capped<T> = { items: T[]; total: number; truncated: boolean };
+export type ModifiedRef = DiffRef & { change: "signature" | "body" };
 export type GraphDiff = {
   files: { added: Capped<string>; removed: Capped<string>; modified: Capped<string> };
   entities: {
     added: Capped<DiffRef>;
     removed: Capped<DiffRef>;
+    modified: Capped<ModifiedRef>;
     inModifiedFiles: Capped<{ file: string; entities: number }>;
   };
   edges: { sideEffects: Capped<EdgeGroup>; introduced: Capped<EdgeGroup> };
@@ -33,7 +36,10 @@ export type GraphDiff = {
 const DEFAULT_MAX_ITEMS = 50;
 const MAX_SOURCES = 5;
 
-type Ent = { key: string; ref: DiffRef; isFile: boolean };
+type Hashes = { sig?: string; body?: string };
+type Ent = { key: string; ref: DiffRef; isFile: boolean; exported: boolean } & Hashes;
+type Member = { node: GraphNode; file: string; kind: string; qname: string } & Hashes;
+type Groups = Map<string, Member[]>; // homonyms by (file, kind, qname), in start-line order
 type Edge = { type: string; src: Ent; tgt: Ent };
 type Side = {
   all: Map<string, Ent>; // files and entities by match key
@@ -54,7 +60,69 @@ function startOf(n: GraphNode): number {
   return typeof n.data?.start === "number" ? n.data.start : Number.POSITIVE_INFINITY;
 }
 
-function indexGraph(g: Graph): Side {
+const textOf = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+/** Entities of a graph grouped by (file, kind, qname). */
+function groupEntities(nodes: GraphNode[], fileOfId: Map<string, string>): Groups {
+  const groups: Groups = new Map();
+  for (const n of nodes) {
+    const file = fileOfId.get(n.file_id ?? "");
+    if (file === undefined || typeof n.type !== "string" || n.type === "File" || n.type === "Folder") continue;
+    const qname = typeof n.data?.qname === "string" ? n.data.qname : (n.name ?? "");
+    const groupKey = `${file}\0${n.type}\0${qname}`;
+    const members = groups.get(groupKey) ?? [];
+    const hashes = { sig: textOf(n.data?.sigHash), body: textOf(n.data?.bodyHash) };
+    members.push({ node: n, file, kind: n.type, qname, ...hashes });
+    groups.set(groupKey, members);
+  }
+  for (const members of groups.values()) {
+    members.sort((a, b) => startOf(a.node) - startOf(b.node)); // stable: ties keep id order
+  }
+  return groups;
+}
+
+// What two homonyms must share to be paired, strongest first; the last pass pairs what is left.
+const PAIRING: ((m: Member) => string | undefined)[] = [
+  (m) => (m.sig === undefined ? undefined : `${m.sig}\0${m.body ?? ""}`),
+  (m) => m.body,
+  (m) => m.sig,
+  () => "",
+];
+
+/** For each head member, the index of the base member it continues (undefined: it is new). */
+function pairMembers(base: Member[], head: Member[]): (number | undefined)[] {
+  const match: (number | undefined)[] = head.map(() => undefined);
+  const free = new Set(base.keys());
+  for (const keyOf of PAIRING) {
+    const queues = new Map<string, number[]>();
+    for (const i of free) {
+      const key = keyOf(base[i]);
+      if (key === undefined) continue;
+      const queue = queues.get(key);
+      if (queue) queue.push(i);
+      else queues.set(key, [i]);
+    }
+    head.forEach((m, j) => {
+      const key = keyOf(m);
+      if (match[j] !== undefined || key === undefined) return;
+      const i = queues.get(key)?.shift();
+      if (i === undefined) return;
+      match[j] = i;
+      free.delete(i);
+    });
+  }
+  return match;
+}
+
+/** Ordinal of each member's match key: a paired head member takes its base ordinal, others new ones. */
+function ordinalsFor(members: Member[], base: Member[] | undefined): number[] {
+  if (!base) return members.map((_, i) => i);
+  let next = base.length;
+  return pairMembers(base, members).map((i) => i ?? next++);
+}
+
+/** Indexes one graph for comparison; give the base's groups to key the head against it. */
+function indexGraph(g: Graph, against?: Groups): Side & { groups: Groups } {
   const nodes = [...g.nodes].sort((a, b) => cmp(a.id, b.id));
   const all = new Map<string, Ent>();
   const shas = new Map<string, string | undefined>();
@@ -63,27 +131,26 @@ function indexGraph(g: Graph): Side {
 
   for (const n of nodes) {
     if (n.type !== "File" || typeof n.name !== "string" || shas.has(n.name)) continue;
-    shas.set(n.name, typeof n.data?.sha === "string" ? n.data.sha : undefined);
+    shas.set(n.name, textOf(n.data?.sha));
     fileOfId.set(n.id, n.name);
-    const ent = { key: `${n.name}\0File\0${n.name}\x000`, ref: refOf(n.name, "File", n.name, undefined), isFile: true };
+    const key = `${n.name}\0File\0${n.name}\x000`;
+    const ent = { key, ref: refOf(n.name, "File", n.name, undefined), isFile: true, exported: false };
     all.set(ent.key, ent);
     byId.set(n.id, ent);
   }
 
-  const groups = new Map<string, { node: GraphNode; file: string; kind: string; qname: string }[]>();
-  for (const n of nodes) {
-    const file = fileOfId.get(n.file_id ?? "");
-    if (file === undefined || typeof n.type !== "string" || n.type === "File" || n.type === "Folder") continue;
-    const qname = typeof n.data?.qname === "string" ? n.data.qname : (n.name ?? "");
-    const groupKey = `${file}\0${n.type}\0${qname}`;
-    const members = groups.get(groupKey) ?? [];
-    members.push({ node: n, file, kind: n.type, qname });
-    groups.set(groupKey, members);
-  }
+  const groups = groupEntities(nodes, fileOfId);
   for (const [groupKey, members] of groups) {
-    members.sort((a, b) => startOf(a.node) - startOf(b.node)); // stable: ties keep id order
+    const ordinals = ordinalsFor(members, against?.get(groupKey));
     members.forEach((m, i) => {
-      const ent = { key: `${groupKey}\0${i}`, ref: refOf(m.file, m.kind, m.qname, m.node.data?.start), isFile: false };
+      const ent = {
+        key: `${groupKey}\0${ordinals[i]}`,
+        ref: refOf(m.file, m.kind, m.qname, m.node.data?.start),
+        isFile: false,
+        exported: m.node.data?.exported === true,
+        sig: m.sig,
+        body: m.body,
+      };
       all.set(ent.key, ent);
       byId.set(m.node.id, ent);
     });
@@ -97,7 +164,27 @@ function indexGraph(g: Graph): Side {
     const type = l.type ?? "";
     edges.set(`${type}\0${src.key}\0${tgt.key}`, { type, src, tgt });
   }
-  return { all, shas, edges };
+  return { all, shas, edges, groups };
+}
+
+/** How a paired entity changed; nothing is claimed unless both sides carry hashes. */
+function changeOf(base: Ent, head: Ent): ModifiedRef["change"] | undefined {
+  if (base.sig === undefined || head.sig === undefined) return undefined;
+  if (base.sig !== head.sig || base.exported !== head.exported) return "signature";
+  if (base.body === undefined || head.body === undefined) return undefined;
+  return base.body === head.body ? undefined : "body";
+}
+
+/** Entities changed in place, with head refs: signature changes first, then by key. */
+function modifiedEntities(base: Side, head: Side): ModifiedRef[] {
+  const found: { key: string; ref: ModifiedRef }[] = [];
+  for (const e of head.all.values()) {
+    const before = base.all.get(e.key);
+    const change = before && changeOf(before, e);
+    if (change) found.push({ key: e.key, ref: { ...e.ref, change } });
+  }
+  const rank = (x: { ref: ModifiedRef }) => (x.ref.change === "signature" ? 0 : 1);
+  return found.sort((a, b) => rank(a) - rank(b) || byKey(a, b)).map((x) => x.ref);
 }
 
 function capped<T>(items: T[], max: number): Capped<T> {
@@ -146,7 +233,7 @@ function finishGroups(groups: Map<string, Group>, max: number): Capped<EdgeGroup
 export function diffGraphs(base: Graph, head: Graph, o: { maxItems?: number } = {}): GraphDiff {
   const max = o.maxItems ?? DEFAULT_MAX_ITEMS;
   const b = indexGraph(base);
-  const h = indexGraph(head);
+  const h = indexGraph(head, b.groups);
 
   // Files.
   const status = new Map<string, "added" | "removed" | "modified">();
@@ -169,9 +256,10 @@ export function diffGraphs(base: Graph, head: Graph, o: { maxItems?: number } = 
   for (const e of b.all.values()) if (!e.isFile && !h.all.has(e.key)) removed.push(e);
   added.sort(byKey);
   removed.sort(byKey);
+  const modified = modifiedEntities(b, h);
   const perFile = new Map<string, number>();
-  for (const e of [...added, ...removed]) {
-    if (status.get(e.ref.file) === "modified") perFile.set(e.ref.file, (perFile.get(e.ref.file) ?? 0) + 1);
+  for (const { file } of [...added.map((e) => e.ref), ...removed.map((e) => e.ref), ...modified]) {
+    if (status.get(file) === "modified") perFile.set(file, (perFile.get(file) ?? 0) + 1);
   }
   const inModified = [...perFile]
     .map(([file, entities]) => ({ file, entities }))
@@ -231,6 +319,7 @@ export function diffGraphs(base: Graph, head: Graph, o: { maxItems?: number } = 
         removed.map((e) => e.ref),
         max,
       ),
+      modified: capped(modified, max),
       inModifiedFiles: capped(inModified, max),
     },
     edges: { sideEffects: finishGroups(sideEffects, max), introduced: finishGroups(introduced, max) },

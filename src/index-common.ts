@@ -17,6 +17,15 @@ export function stableId(...parts: string[]): string {
   return createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 24);
 }
 
+/** Hashes of an entity's signature and body (16 hex each): never the text itself. */
+export type Fingerprint = { sigHash: string; bodyHash?: string };
+
+/** Hashes two token streams; `body` is omitted for entities without one. */
+export function fingerprintOf(sig: string[], body: string[] | undefined): Fingerprint {
+  const hash = (tokens: string[]) => createHash("sha256").update(tokens.join("\0")).digest("hex").slice(0, 16);
+  return body ? { sigHash: hash(sig), bodyHash: hash(body) } : { sigHash: hash(sig) };
+}
+
 export function isTestPath(rel: string): boolean {
   return TEST_FILE.test(rel);
 }
@@ -69,7 +78,7 @@ export type NewEntity = {
   end: number;
   /** Cyclomatic complexity; omitted for entities without one. */
   cc?: number;
-};
+} & Fingerprint;
 
 export type NewFile = { rel: string; sha: string; loc: number; isTest: boolean; testEntry: boolean };
 
@@ -154,7 +163,9 @@ export class GraphBuilder {
       end: e.end,
       qname: e.qname,
       loc: e.end - e.start + 1,
+      sigHash: e.sigHash,
     };
+    if (e.bodyHash !== undefined) data.bodyHash = e.bodyHash;
     if (e.cc !== undefined) data.cc = e.cc;
     this.addNode({ id, name: e.name, type: e.kind, file_id: e.fileId, parent_id: e.parentId, data });
     this.addChild(e.parentId, id);

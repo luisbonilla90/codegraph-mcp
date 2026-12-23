@@ -18,7 +18,8 @@ import { walkSources } from "./walk.ts";
 // -> assembly (index-common: link dedup, sorting, fan-in/out). Language-agnostic parts live in
 // index-common.ts so another language indexer can reuse them.
 
-export const GENERATOR = "codegraph-builtin/5";
+// Bump also when the entity fingerprints, or the way the bundled parsers shape the tree, change.
+export const GENERATOR = "codegraph-builtin/6";
 
 export { isTestEntry, isTestPath, stableId } from "./index-common.ts";
 export { cyclomatic } from "./ts-indexer/metrics.ts";

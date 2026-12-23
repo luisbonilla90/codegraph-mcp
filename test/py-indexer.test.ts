@@ -780,7 +780,7 @@ describe("mixed repos and determinism", () => {
     assert.deepEqual(importsOf(g, "web/app.ts"), ["web/h.ts"]);
     assert.deepEqual(external(g, "svc/api.py"), ["express"]);
     assert.deepEqual(g.stats.skipped, [{ rel: "types.pyi", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/5");
+    assert.equal(g.generator, "codegraph-builtin/6");
   });
 
   test("two runs give byte-identical JSON; buildIndex works once the grammar is loaded", async (t) => {

@@ -13,6 +13,7 @@ import {
   paramNames,
   resolveFacts,
 } from "./py-indexer/calls.ts";
+import { pyFingerprint } from "./py-indexer/fingerprint.ts";
 import { pythonParser } from "./py-indexer/grammar.ts";
 
 // Builtin Python indexer (tree-sitter, WASM). Syntax only: no type checking, no execution of repo
@@ -84,7 +85,8 @@ function discover(
   const module: PyScope = { kind: "module", id: fileId, qname: "", table: new Map() };
   const facts: FileFacts = { rel: f.rel, module, classes: [], calls: [] };
   const scopes = new Map<number, PyScope>();
-  const declare = (node: Node, scope: PyScope, startRow: number): void => {
+  // `outer` is the decorated definition when `node` has decorators.
+  const declare = (node: Node, scope: PyScope, outer: Node = node): void => {
     const name = node.childForFieldName("name")?.text;
     const body = node.childForFieldName("body");
     if (!name || !body) return;
@@ -99,9 +101,10 @@ function discover(
       name,
       qname,
       ordinal: ordinals.next(kind, qname),
-      start: startRow,
+      start: outer.startPosition.row,
       end: endRow(node),
       cc: isClass ? undefined : pyCyclomatic(body),
+      ...pyFingerprint(outer),
     });
     if (scope.kind === "module" && !name.startsWith("_")) builder.markExported(id, fileId);
     scope.table.set(name, { t: "ent", id, kind });
@@ -125,11 +128,11 @@ function discover(
   const visit = (node: Node, scope: PyScope): void => {
     for (const c of node.namedChildren) {
       if (!c || c.type === "ERROR") continue;
-      if (c.type === "function_definition" || c.type === "class_definition") declare(c, scope, c.startPosition.row);
+      if (c.type === "function_definition" || c.type === "class_definition") declare(c, scope);
       else if (c.type === "decorated_definition") {
         for (const d of c.namedChildren) if (d?.type === "decorator") visit(d, scope);
         const def = c.childForFieldName("definition");
-        if (def) declare(def, scope, c.startPosition.row);
+        if (def) declare(def, scope, c);
       } else {
         if (c.type === "call") facts.calls.push(callFact(c, scope));
         else if (c.type === "import_statement" || c.type === "import_from_statement") scopes.set(c.id, scope);

@@ -30,7 +30,8 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   function relies on before moving or rewriting it.
 - **After the change**: run the tests listed by `tests_for` / `estimate_change.testsToRun` first.
 - **Before opening a PR (or to review a branch)**: call `diff_vs_base`; check `brokenDependents` and
-  `edges.sideEffects` first, then run `testsToRun`.
+  `edges.sideEffects` first, then the `entities.modified` with `change: "signature"` (call `impact` on them), then run
+  `testsToRun`.
 - **Ad-hoc questions** (cycles, hotspots, largest functions): `cypher_read` (LadybugDB Cypher: one `CodeNode`
   table, filter on `kind`; `startLine`/`endLine`).
 - The graph covers JS/TS and Python (`.py`). Calls through untyped values or into libraries are not edges, so treat

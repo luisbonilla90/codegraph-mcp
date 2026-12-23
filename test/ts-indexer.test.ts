@@ -122,7 +122,7 @@ describe("buildIndex: discovery and structure", () => {
       "test/use.test.ts",
     ]);
     assert.deepEqual(g.stats.skipped, [{ rel: "src/types.d.ts", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/5");
+    assert.equal(g.generator, "codegraph-builtin/6");
     assert.equal(g.repo, "fixture");
   });
 
