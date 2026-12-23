@@ -1,28 +1,10 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { byCodeUnit } from "./compare.ts";
+import type { CoChange, FileHistory, GitHistory } from "./contracts/repository.ts";
 
 // Change history signals for files, from `git log` run locally (never fetches). Author
 // identities are reduced to counts: no names or emails leave this module.
-
-export type FileHistory = {
-  /** Commits touching the file in the window. */
-  commits: number;
-  /** Lines added + deleted in the window. */
-  churn: number;
-  /** Distinct authors in the window. */
-  authors: number;
-  /** Unix seconds of the most recent commit touching the file. */
-  lastChange: number;
-};
-
-export type CoChange = { a: string; b: string; count: number };
-
-export type GitHistory = {
-  head: string;
-  files: Map<string, FileHistory>;
-  coChanges: CoChange[];
-};
 
 export const HISTORY_DAYS = 180;
 /** Commits touching more files than this (mass renames, formatting) say nothing about coupling. */

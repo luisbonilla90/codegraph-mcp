@@ -7,12 +7,12 @@ import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { resolveConfig } from "../src/config.ts";
-import type { GraphNode } from "../src/graph.ts";
+import type { BuiltinGraph, GraphNode } from "../src/contracts/graph.ts";
 import { initPython, isPythonPath, pyCyclomatic } from "../src/py-indexer.ts";
 import { PYTHON_WASM, RUNTIME_WASM, pythonParser } from "../src/py-indexer/grammar.ts";
 import { createServer } from "../src/server.ts";
 import { closeStores } from "../src/stores.ts";
-import { type BuiltinGraph, buildIndex, buildIndexAsync, buildIndexFrom, prepareIndex } from "../src/ts-indexer.ts";
+import { buildIndex, buildIndexAsync, buildIndexFrom, prepareIndex } from "../src/ts-indexer.ts";
 import { walkSources } from "../src/walk.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 

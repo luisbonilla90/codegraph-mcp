@@ -3,7 +3,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { NotFoundError } from "../src/contracts/errors.ts";
-import { type Graph, type GraphNode, listEntityRelationships, listFileEntities, loadGraph } from "../src/graph.ts";
+import type { Graph, GraphNode } from "../src/contracts/graph.ts";
+import { listEntityRelationships, listFileEntities, loadGraph } from "../src/graph.ts";
 import { tempDir } from "./helpers.ts";
 
 // Hand-built graph in the index format:

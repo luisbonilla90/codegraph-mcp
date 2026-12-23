@@ -4,25 +4,13 @@ import ts from "typescript";
 import { byCodeUnit } from "./compare.ts";
 import { type Config, repoHash } from "./config.ts";
 import { BaseError } from "./contracts/errors.ts";
+import type { BuiltinGraph } from "./contracts/graph.ts";
+import type { IndexFs, Skipped, SourceFile } from "./contracts/repository.ts";
 import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { type TreeEntry, gitBlobSha, listTree, readBlobs } from "./git.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
-import {
-  type BuiltinGraph,
-  GENERATOR,
-  type IndexFs,
-  type IndexInput,
-  buildIndexFrom,
-  prepareIndex,
-} from "./ts-indexer.ts";
-import {
-  MAX_FILE_BYTES,
-  type Skipped,
-  type SourceFile,
-  classifyPath,
-  looksMinifiedBuffer,
-  walkSources,
-} from "./walk.ts";
+import { GENERATOR, type IndexInput, buildIndexFrom, prepareIndex } from "./ts-indexer.ts";
+import { MAX_FILE_BYTES, classifyPath, looksMinifiedBuffer, walkSources } from "./walk.ts";
 
 // The base side of diff_vs_base: the same builtin index, but built from git objects (ls-tree and
 // cat-file only) instead of the work tree, so nothing is checked out, no smudge/clean filter,

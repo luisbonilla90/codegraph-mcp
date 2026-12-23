@@ -1,4 +1,4 @@
-import type { Graph, GraphNode } from "./graph.ts";
+import type { Graph, GraphNode } from "./contracts/graph.ts";
 import { moduleOf } from "./projection.ts";
 
 // Structural diff of two index graphs (base vs head). Pure and deterministic: no I/O, no

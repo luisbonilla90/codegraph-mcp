@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { type Dirent, closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
+import type { Skipped, SourceFile } from "./contracts/repository.ts";
 import { gitEnv } from "./git.ts";
 
 // Source discovery for the builtin indexer. Safety rules, so nothing outside the indexed tree can
@@ -35,17 +36,6 @@ export const MAX_FILE_BYTES = 1024 * 1024;
 /** A line this long in the first bytes of a file marks it as bundled/minified output. */
 export const MINIFIED_LINE_CHARS = 1000;
 const SNIFF_BYTES = 64 * 1024;
-
-export type SourceFile = {
-  /** Path relative to the repo root, always with "/" separators. */
-  rel: string;
-  /** Real (symlink-resolved) absolute path. */
-  abs: string;
-  size: number;
-  mtimeMs: number;
-};
-
-export type Skipped = { rel: string; reason: "too-large" | "minified" | "declaration" | "unreadable" };
 
 export type WalkResult = { files: SourceFile[]; skipped: Skipped[]; source: "git" | "fs" };
 

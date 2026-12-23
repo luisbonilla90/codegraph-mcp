@@ -1,5 +1,5 @@
 import ts from "typescript";
-import type { EntityKind } from "../index-common.ts";
+import type { EntityKind } from "../contracts/graph.ts";
 
 const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef", "observer", "useCallback"]);
 

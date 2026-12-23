@@ -24,9 +24,10 @@ import {
   workTreeDirty,
 } from "../src/base-index.ts";
 import { type Config, resolveConfig } from "../src/config.ts";
+import type { BuiltinGraph } from "../src/contracts/graph.ts";
 import { type TreeEntry, listTree } from "../src/git.ts";
 import type { LogFields, Logger } from "../src/logger.ts";
-import { type BuiltinGraph, GENERATOR, buildIndex, prepareIndex } from "../src/ts-indexer.ts";
+import { GENERATOR, buildIndex, prepareIndex } from "../src/ts-indexer.ts";
 import { MAX_FILE_BYTES, walkSources } from "../src/walk.ts";
 import { fileMode, gitRepo, gitShim, tempDir, writeFiles } from "./helpers.ts";
 

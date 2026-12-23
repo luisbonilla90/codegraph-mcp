@@ -1,10 +1,12 @@
-import { type BuiltinGraph, GraphBuilder } from "./index-common.ts";
+import type { BuiltinGraph } from "./contracts/graph.ts";
+import type { IndexFs, Skipped, SourceFile } from "./contracts/repository.ts";
+import { GraphBuilder } from "./index-common.ts";
 import { indexPython, initPython, isPythonPath } from "./py-indexer.ts";
 import type { TsContext } from "./ts-indexer/context.ts";
 import { addFiles, discoverEntities } from "./ts-indexer/discover.ts";
 import { collectEdges, markExports } from "./ts-indexer/edges.ts";
-import { type IndexFs, createTsProgram } from "./ts-indexer/program.ts";
-import { type Skipped, type SourceFile, walkSources } from "./walk.ts";
+import { createTsProgram } from "./ts-indexer/program.ts";
+import { walkSources } from "./walk.ts";
 
 // Builtin indexer: TypeScript compiler API over JS/TS sources. Runs in-process, reads
 // files only (never executes repo code, no network), resolves calls/references through
@@ -18,10 +20,9 @@ import { type Skipped, type SourceFile, walkSources } from "./walk.ts";
 
 export const GENERATOR = "codegraph-builtin/5";
 
-export type { BuiltinGraph, EntityKind, IndexStats, LinkKind } from "./index-common.ts";
 export { isTestEntry, isTestPath, stableId } from "./index-common.ts";
 export { cyclomatic } from "./ts-indexer/metrics.ts";
-export { type IndexFs, packageName } from "./ts-indexer/program.ts";
+export { packageName } from "./ts-indexer/program.ts";
 
 export type IndexInput = { files: SourceFile[]; skipped: Skipped[]; fs?: IndexFs };
 
