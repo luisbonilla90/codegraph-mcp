@@ -182,29 +182,31 @@ npm run test:coverage    # same, enforcing ≥98% lines, ≥97% branches, 100% f
 
 Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself still runs on Node ≥ 18.
 
-| File                       | Layer                     | What it pins                                                                                                                                               |
-| -------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test/config.test.ts`      | unit                      | CLI parsing, env vars, defaults, index file naming (compatible with existing indexes)                                                                      |
-| `test/graph.test.ts`       | unit                      | query results, sort order, not-found errors, order-independence (50 permutations)                                                                          |
-| `test/indexer.test.ts`     | integration (fs)          | index writing, atomicity, permissions, failures, concurrency                                                                                               |
-| `test/server.test.ts`      | MCP, in-process           | tool list and schemas, exact tool output text, errors, re-indexing, determinism, concurrent calls, reads during re-index                                   |
-| `test/cli.test.ts`         | entry point, in-process   | exit codes and messages for every startup path                                                                                                             |
-| `test/e2e.test.ts`         | black box                 | `dist/index.js` as a child process over stdio, `--index-only`, `scripts/index-repo`                                                                        |
-| `test/ts-indexer.test.ts`  | integration (fs)          | builtin indexer: entity kinds, resolution of homonyms/aliases/barrels/this/super/JSX/CommonJS, overrides, determinism, stable ids, no source               |
-| `test/walk.test.ts`        | integration (fs, git)     | discovery: .gitignore via git, minified/large/.d.ts skips, symlinks, FIFOs                                                                                 |
-| `test/projection.test.ts`  | unit                      | backend-agnostic projection: labels, relationship types, modules, properties, history                                                                      |
-| `test/queries.test.ts`     | unit                      | domain queries on an in-memory reader: every estimate_change branch, caps                                                                                  |
-| `test/query-guard.test.ts` | unit                      | cypher_read guard: allowed queries and pinned bypass attempts                                                                                              |
-| `test/store-contract.ts`   | contract                  | one end-to-end suite (sync, all graph tools, read-only, guard) run against every backend                                                                   |
-| `test/git.test.ts`         | unit + integration (git)  | history parsing (churn, authors, co-change), tree listing, blob reads, minimal git env, real repositories, broken logs                                     |
-| `test/sync.test.ts`        | integration (fs)          | sync lock: serialization, stale locks, timeouts, freshness, logged sync events                                                                             |
-| `test/logger.test.ts`      | unit + integration (fs)   | log levels, JSON Lines format, permissions, size roll, retention, reserved fields                                                                          |
-| `test/logging.test.ts`     | MCP, in-process           | events emitted by server, sync and stores with a recording logger; no source, contents or query text                                                       |
-| `test/base.test.ts`        | integration (git)         | base ref resolution, defaults, merge-base, `BaseError` codes                                                                                               |
-| `test/base-index.test.ts`  | integration (git)         | base index from git objects equals the working-tree index, cache per sha, GC, locking                                                                      |
-| `test/diff.test.ts`        | unit                      | graph diff: files, entities, edges, broken dependents, determinism                                                                                         |
-| `test/diff-tool.test.ts`   | MCP, in-process           | `diff_vs_base`: output, errors, dirty flag, caps, logging                                                                                                  |
-| `test/ladybug.test.ts`     | integration (embedded)    | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback                                                                  |
+| File                        | Layer                    | What it pins                                                                                                                                 |
+| --------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test/architecture.test.ts` | static                   | layer dependencies, external package users, the public tool contract                                                                         |
+| `test/errors.test.ts`       | unit                     | domain errors: `instanceof`, `name`, message, `BaseError` code                                                                               |
+| `test/config.test.ts`       | unit                     | CLI parsing, env vars, defaults, index file naming (compatible with existing indexes)                                                        |
+| `test/graph.test.ts`        | unit                     | query results, sort order, not-found errors, order-independence (50 permutations)                                                            |
+| `test/indexer.test.ts`      | integration (fs)         | index writing, atomicity, permissions, failures, concurrency                                                                                 |
+| `test/server.test.ts`       | MCP, in-process          | tool list and schemas, exact tool output text, errors, re-indexing, determinism, concurrent calls, reads during re-index                     |
+| `test/cli.test.ts`          | entry point, in-process  | exit codes and messages for every startup path                                                                                               |
+| `test/e2e.test.ts`          | black box                | `dist/index.js` as a child process over stdio, `--index-only`, `scripts/index-repo`                                                          |
+| `test/ts-indexer.test.ts`   | integration (fs)         | builtin indexer: entity kinds, resolution of homonyms/aliases/barrels/this/super/JSX/CommonJS, overrides, determinism, stable ids, no source |
+| `test/walk.test.ts`         | integration (fs, git)    | discovery: .gitignore via git, minified/large/.d.ts skips, symlinks, FIFOs                                                                   |
+| `test/projection.test.ts`   | unit                     | backend-agnostic projection: labels, relationship types, modules, properties, history                                                        |
+| `test/queries.test.ts`      | unit                     | domain queries on an in-memory reader: every estimate_change branch, caps                                                                    |
+| `test/query-guard.test.ts`  | unit                     | cypher_read guard: allowed queries and pinned bypass attempts                                                                                |
+| `test/store-contract.ts`    | contract                 | one end-to-end suite (sync, all graph tools, read-only, guard) run against every backend                                                     |
+| `test/git.test.ts`          | unit + integration (git) | history parsing (churn, authors, co-change), tree listing, blob reads, minimal git env, real repositories, broken logs                       |
+| `test/sync.test.ts`         | integration (fs)         | sync lock: serialization, stale locks, timeouts, freshness, logged sync events                                                               |
+| `test/logger.test.ts`       | unit + integration (fs)  | log levels, JSON Lines format, permissions, size roll, retention, reserved fields                                                            |
+| `test/logging.test.ts`      | MCP, in-process          | events emitted by server, sync and stores with a recording logger; no source, contents or query text                                         |
+| `test/base.test.ts`         | integration (git)        | base ref resolution, defaults, merge-base, `BaseError` codes                                                                                 |
+| `test/base-index.test.ts`   | integration (git)        | base index from git objects equals the working-tree index, cache per sha, GC, locking                                                        |
+| `test/diff.test.ts`         | unit                     | graph diff: files, entities, edges, broken dependents, determinism                                                                           |
+| `test/diff-tool.test.ts`    | MCP, in-process          | `diff_vs_base`: output, errors, dirty flag, caps, logging                                                                                    |
+| `test/ladybug.test.ts`      | integration (embedded)   | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback                                                    |
 
 **For refactors** (for example, moving indexing or queries onto worker threads or processes):
 `e2e`, `server` and `cli` only use the public surface (MCP tools, CLI, files on disk), so

@@ -1,7 +1,8 @@
 // cypher_read guard. Bypasses found in review are pinned here as regressions.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { UnsafeQueryError, assertSafeReadQuery, tokenize } from "../src/query-guard.ts";
+import { UnsafeQueryError } from "../src/contracts/errors.ts";
+import { assertSafeReadQuery, tokenize } from "../src/query-guard.ts";
 
 const allowed = [
   "MATCH (n:CodeNode {repo: $repo}) RETURN n.name LIMIT 5",

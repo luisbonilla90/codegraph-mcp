@@ -3,16 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import {
-  USAGE,
-  UsageError,
-  expandHome,
-  indexPathFor,
-  parseCli,
-  repoHash,
-  resolveConfig,
-  resolveStore,
-} from "../src/config.ts";
+import { USAGE, expandHome, indexPathFor, parseCli, repoHash, resolveConfig, resolveStore } from "../src/config.ts";
+import { UsageError } from "../src/contracts/errors.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 const HOME = "/home/tester";

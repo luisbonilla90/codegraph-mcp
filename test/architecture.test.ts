@@ -48,7 +48,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
     utilities: ["compare.ts", "fsutil.ts", "logger.ts", "config.ts"],
   },
   contracts: {
-    contracts: ["store.ts"],
+    contracts: ["store.ts", "contracts/errors.ts"],
   },
 };
 
@@ -67,10 +67,8 @@ const BASELINE: string[] = [
   "cli.ts -> stores.ts",
   "projection.ts -> git.ts",
   "projection.ts -> graph.ts",
-  "server.ts -> base.ts",
   "server.ts -> graph.ts",
   "server.ts -> queries.ts",
-  "server.ts -> query-guard.ts",
   "server.ts -> stores.ts",
   "store.ts -> projection.ts",
 ];

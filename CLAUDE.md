@@ -20,7 +20,7 @@ node dist/index.js --sync <repo>               # re-index + reload the graph sto
 config (CLI/env, store selection) · walk (file discovery) · ts-indexer (builtin indexer) · git (history) ·
 indexer (run the builtin indexer, atomic write) · projection (backend-agnostic nodes/rels) · store (GraphReader/
 GraphWriter port, cypher_read guard) · ladybug (store adapter) · stores (backend selection) · queries (domain
-logic over the port, no Cypher) · sync (freshness, lock) · logger (JSON Lines logs) · base (base ref, merge-base) · base-index (index of the base commit from git objects) · diff (graph diff) · diff-tool (`diff_vs_base`) · server (MCP tools) · cli.
+logic over the port, no Cypher) · sync (freshness, lock) · logger (JSON Lines logs) · contracts (shared types and errors, imports nothing) · base (base ref, merge-base) · base-index (index of the base commit from git objects) · diff (graph diff) · diff-tool (`diff_vs_base`) · server (MCP tools) · cli.
 
 ## Rules
 

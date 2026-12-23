@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { type Config, UsageError, parseCli } from "./config.ts";
+import { type Config, parseCli } from "./config.ts";
+import { UsageError } from "./contracts/errors.ts";
 import { runIndexer } from "./indexer.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { createServer } from "./server.ts";

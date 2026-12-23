@@ -1,9 +1,9 @@
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
-import { BaseError } from "./base.ts";
 import { byCodeUnit } from "./compare.ts";
 import { type Config, repoHash } from "./config.ts";
+import { BaseError } from "./contracts/errors.ts";
 import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { type TreeEntry, gitBlobSha, listTree, readBlobs } from "./git.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
