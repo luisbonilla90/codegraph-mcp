@@ -18,6 +18,11 @@
 - Docs: project overview (`docs/overview.md`) and setup guide (`docs/setup.md`).
 - Fix: with newer git, a partial clone's unavailable blob sizes (`BAD`) no longer make `diff_vs_base` treat the base commit as empty; it reports the missing objects.
 - Fix: a long-lived server stopped answering graph queries ("buffer pool is full"); each read now uses its own connection.
+- Fix: `--sync` on a path that is a regular file wrote and loaded an empty graph; a missing path or a file now fails with
+  `Not a directory: <path>` on every entry point, without creating anything.
+- Fix: without a graph store, the `index` tool now takes the sync lock, records the sync state (the next query no longer
+  re-indexes) and logs `index.build` and `sync`.
+- Fix: `--index-only` writing the repo's own index takes the sync lock, so it cannot overwrite a newer one.
 
 ## 0.4.0-hardened
 

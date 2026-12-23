@@ -5,16 +5,17 @@ import {
   indexExists,
   readState,
   withIndexLock,
-  writeIndex,
   writeState,
 } from "./access/index-access.ts";
 import { type Config, type StoreConfig, indexPathFor } from "./config.ts";
+import type { IndexStats } from "./contracts/graph.ts";
 import type { GraphStore } from "./contracts/store.ts";
 import { gitHead, readHistory } from "./git.ts";
+import { assertDirectory, indexWorkTree } from "./indexer.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { type ProjectionStats, buildProjection, projectionStats } from "./projection.ts";
 import { openStore, storeKey } from "./stores.ts";
-import { GENERATOR, buildIndexAsync } from "./ts-indexer.ts";
+import { GENERATOR } from "./ts-indexer.ts";
 import { walkSources } from "./walk.ts";
 
 // Keeps the JSON index and its graph-store projection in step with the working tree. Before a
@@ -32,6 +33,7 @@ export type SyncResult = {
   ms: number;
   files?: number;
   entities?: number;
+  stats?: IndexStats;
   projection?: ProjectionStats;
 };
 
@@ -93,12 +95,12 @@ export function resetFreshness(): void {
 
 async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<SyncResult> {
   const t0 = deps.now();
+  assertDirectory(config.directory);
   ensureIndexDir(config);
   const { logger } = deps;
   return withIndexLock(
     config,
     async () => {
-      const indexPath = indexPathFor(config);
       const manifest = manifestOf(config.directory);
       const head = (await gitHead(config.directory)) ?? null;
       const target = storeKey(config.store);
@@ -124,8 +126,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
       }
 
       const tBuild = deps.now();
-      const graph = await buildIndexAsync(config.directory, config.repoId);
-      writeIndex(indexPath, graph);
+      const graph = await indexWorkTree(config, indexPathFor(config));
       const { files, entities } = graph.stats;
       logEvent(logger, "info", "index.build", {
         files,
@@ -164,7 +165,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
         ms,
         ...(projection ? { nodes: projection.nodes, rels: relCount(projection) } : {}),
       });
-      return { status: "reindexed", reason, ms, files, entities, projection };
+      return { status: "reindexed", reason, ms, files, entities, stats: graph.stats, projection };
     },
     (ms) => logEvent(logger, "info", "lock.wait", { ms }),
   );

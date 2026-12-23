@@ -3,10 +3,11 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@model
 import { z } from "zod";
 import { type Config, indexPathFor } from "./config.ts";
 import { BaseError, NotFoundError, QueryError, UnsafeQueryError } from "./contracts/errors.ts";
+import type { IndexStats } from "./contracts/graph.ts";
 import type { GraphStore } from "./contracts/store.ts";
 import { diffVsBase } from "./diff-tool.ts";
 import { listEntityRelationships, listFileEntities, loadGraph } from "./graph.ts";
-import { runIndexer } from "./indexer.ts";
+import { summarize } from "./indexer.ts";
 import { type LogFields, NOOP_LOGGER, errorFields, hashQuery, logEvent } from "./logger.ts";
 import { cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "./queries.ts";
 import { openStore } from "./stores.ts";
@@ -81,8 +82,9 @@ const TOOL_TABLE: ToolDef[] = [
     description: "Indexes the codebase to create a graph of entities and relationships.",
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false } as ToolInput,
     run: async (_args, { config, deps }) => {
-      if (config.store) return text(syncSummary(await ensureFresh(config, { force: true }, syncDeps(deps))));
-      const { stdout, stderr } = await runIndexer(config, indexPathFor(config));
+      const r = await ensureFresh(config, { force: true }, syncDeps(deps));
+      if (config.store) return text(syncSummary(r));
+      const { stdout, stderr } = summarize(r.stats as IndexStats); // a forced sync always re-indexes
       return text(`Indexed.\nstdout: ${stdout}\nstderr: ${stderr}`);
     },
   },

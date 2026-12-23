@@ -1,11 +1,22 @@
 // On-disk behaviour of the index directory: file names, modes, locks, state and the base-index cache.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ensureBaseIndex } from "../src/base-index.ts";
-import { type Config, repoHash, resolveConfig } from "../src/config.ts";
+import { type Config, indexPathFor, repoHash, resolveConfig } from "../src/config.ts";
+import { runIndexer } from "../src/indexer.ts";
+import { callTool } from "../src/server.ts";
 import { defaultSyncDeps, ensureFresh, resetFreshness } from "../src/sync.ts";
 import { GENERATOR } from "../src/ts-indexer.ts";
 import { fileMode, gitRepo, readJson, tempDir, writeFiles } from "./helpers.ts";
@@ -122,6 +133,42 @@ describe("index directory locks", () => {
     await ensureFresh(config);
     assert.equal(lock.released(), true);
     assert.equal(existsSync(inDir(".lock")), false);
+  });
+
+  test("a held <hash>.lock makes the index tool without a store and --index-only wait", async (t) => {
+    const { config, hash, inDir } = setup(t);
+    await ensureFresh(config);
+    for (const run of [() => callTool(config, "index", {}), () => runIndexer(config, indexPathFor(config))]) {
+      const lock = holdLock(inDir(".lock"), 300);
+      await run();
+      assert.equal(lock.released(), true);
+      assert.deepEqual(listing(config), [`${hash}.json`, `${hash}.state.json`]);
+    }
+  });
+
+  test("--index-only with another output does not wait for the lock", { timeout: 10_000 }, async (t) => {
+    const { config, home, inDir } = setup(t);
+    await ensureFresh(config);
+    writeFileSync(inDir(".lock"), String(process.ppid));
+    await runIndexer(config, join(home, "elsewhere.json"));
+    assert.equal(existsSync(inDir(".lock")), true);
+  });
+
+  test("a repo that disappears after a sync keeps its index and state, and works again once back", async (t) => {
+    const { repo, config, inDir } = setup(t);
+    await ensureFresh(config);
+    const read = () => [".json", ".state.json"].map((s) => readFileSync(inDir(s), "utf-8"));
+    const before = read();
+    const files = listing(config);
+    renameSync(repo.root, `${repo.root}.away`);
+    t.after(() => rmSync(`${repo.root}.away`, { recursive: true, force: true }));
+    resetFreshness();
+    await assert.rejects(ensureFresh(config), { message: `Not a directory: ${repo.root}` });
+    assert.deepEqual(read(), before);
+    assert.deepEqual(listing(config), files);
+    renameSync(`${repo.root}.away`, repo.root);
+    resetFreshness();
+    assert.equal((await ensureFresh(config)).status, "fresh");
   });
 
   test("the sync lock and the base lock are independent", async (t) => {
