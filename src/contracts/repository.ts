@@ -9,6 +9,16 @@ export type SourceFile = {
 
 export type Skipped = { rel: string; reason: "too-large" | "minified" | "declaration" | "unreadable" };
 
+/** The files of one commit, read from git objects only (never from the work tree). */
+export type CommitSources = {
+  files: SourceFile[];
+  skipped: Skipped[];
+  /** Repo-relative path of every regular file in the commit, source or not. */
+  paths: ReadonlySet<string>;
+  /** Raw bytes of a file of the commit; undefined when it is not there or cannot be read. */
+  read(path: string): Buffer | undefined;
+};
+
 /** File-system view the indexer reads through; defaults to the real one (ts.sys). */
 export type IndexFs = {
   fileExists(p: string): boolean;

@@ -16,12 +16,14 @@ import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { baseIndexPathFor, gcBaseIndexes } from "../src/access/index-access.ts";
-import { ensureBaseIndex, readSourceBlobs, treeInput, workTreeDirty } from "../src/base-index.ts";
+import { commitSources, readSourceBlobs, workTreeDirty } from "../src/access/repository-access.ts";
+import { ensureBaseIndex } from "../src/base-index.ts";
 import { type Config, resolveConfig } from "../src/config.ts";
 import type { BuiltinGraph } from "../src/contracts/graph.ts";
 import { type TreeEntry, listTree } from "../src/git.ts";
 import type { LogFields, Logger } from "../src/logger.ts";
 import { GENERATOR, buildIndex, prepareIndex } from "../src/ts-indexer.ts";
+import { commitFs } from "../src/ts-indexer/commit-fs.ts";
 import { MAX_FILE_BYTES, walkSources } from "../src/walk.ts";
 import { fileMode, gitRepo, gitShim, tempDir, writeFiles } from "./helpers.ts";
 
@@ -416,6 +418,10 @@ describe("treeInput", () => {
     size,
     path,
   });
+  const treeInput = (root: string, entries: TreeEntry[], read: (sha: string) => Buffer | undefined) => {
+    const commit = commitSources(root, entries, read);
+    return { files: commit.files, skipped: commit.skipped, fs: commitFs(root, commit) };
+  };
 
   test("unreadable blobs are skipped; files sorted by code unit; fs overlay routes by path", (t) => {
     const root = "/virtual/repo";
