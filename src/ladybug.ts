@@ -3,16 +3,18 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, sta
 import { isAbsolute, join } from "node:path";
 import lbug from "@ladybugdb/core";
 import { byCodeUnit } from "./compare.ts";
-import { CORE_REL_TYPES, type Projection, type Row, chunks, groupBy, isScalar } from "./projection.ts";
-import { assertSafeReadQuery } from "./query-guard.ts";
 import {
   CODE_EDGES,
   type Direction,
   type EntityRow,
   type GraphStore,
   type Neighbor,
+  type Projection,
   type ReadOptions,
-} from "./store.ts";
+  type Row,
+} from "./contracts/store.ts";
+import { CORE_REL_TYPES, chunks, groupBy, isScalar } from "./projection.ts";
+import { assertSafeReadQuery } from "./query-guard.ts";
 
 // LadybugDB (maintained fork of Kùzu) backend: an embedded graph database, one file per repo
 // under $CODEGRAPH_HOME/ladybug. No server, no network. A reload builds a fresh file in a private

@@ -36,8 +36,8 @@ The JSON index is the source of truth. The graph is always rebuilt from it, so d
 With `CODEGRAPH_BACKEND=none` LadybugDB is off. The tools that read the JSON index keep working (`diff_vs_base` without
 test suggestions) and the six graph tools answer that the store is disabled.
 
-The database sits behind a small interface (`src/store.ts`), so another one can be added without touching the query
-logic.
+The database sits behind a small interface (`src/contracts/store.ts`), so another one can be added without touching the
+query logic.
 
 ## Where data lives
 

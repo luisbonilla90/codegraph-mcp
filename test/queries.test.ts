@@ -2,8 +2,8 @@
 // traversal caps, without any database. Plus the cypher_read guard.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import type { Direction, EntityRow, GraphReader, Neighbor, RawQueryPort, Row } from "../src/contracts/store.ts";
 import { MAX_VISITED, cypherRead, estimateChange, findEntity, impact } from "../src/queries.ts";
-import type { Direction, EntityRow, GraphReader, Neighbor, RawQueryPort, Row } from "../src/store.ts";
 import { storeKey } from "../src/stores.ts";
 
 /** Reader answering from a script: dependents of the target, importers, history, coupling. */
