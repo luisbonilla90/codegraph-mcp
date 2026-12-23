@@ -3,12 +3,12 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@model
 import { z } from "zod";
 import { type Config, indexPathFor } from "./config.ts";
 import { BaseError, NotFoundError, QueryError, UnsafeQueryError } from "./contracts/errors.ts";
+import type { GraphStore } from "./contracts/store.ts";
 import { diffVsBase } from "./diff-tool.ts";
 import { listEntityRelationships, listFileEntities, loadGraph } from "./graph.ts";
 import { runIndexer } from "./indexer.ts";
 import { type LogFields, NOOP_LOGGER, errorFields, hashQuery, logEvent } from "./logger.ts";
 import { cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "./queries.ts";
-import type { GraphStore } from "./store.ts";
 import { openStore } from "./stores.ts";
 import { type ServerDeps, type SyncResult, ensureFresh, syncDeps } from "./sync.ts";
 

@@ -1,25 +1,12 @@
 import type { Graph, GraphNode } from "./contracts/graph.ts";
 import type { GitHistory } from "./contracts/repository.ts";
+import type { ProjectedNode, ProjectedRel, Projection, Row } from "./contracts/store.ts";
 
 // Backend-agnostic projection of the JSON index into nodes and relationships. Every graph
 // store loads the same Projection, so what a query can see does not depend on the backend. Never carries source code: only scalars and homogeneous lists.
 
-export type Row = Record<string, unknown>;
-
 /** Bump when the projected shape (properties, relationship types, semantics) changes: forces reloads. */
 export const PROJECTION_VERSION = 2;
-
-export type ProjectedNode = { label: string; props: Row };
-export type ProjectedRel = { type: string; s: string; t: string; p: Row };
-
-export type Projection = {
-  repo: string;
-  nodes: ProjectedNode[];
-  rels: ProjectedRel[];
-  /** Nodes without a parent in the index: the repo node CONTAINS them. */
-  roots: string[];
-  meta: { path: string | null; head: string | null; generator: string; stats: string };
-};
 
 export type ProjectionStats = { nodes: number; relationships: Record<string, number> };
 

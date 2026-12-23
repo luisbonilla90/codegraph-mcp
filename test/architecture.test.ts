@@ -48,7 +48,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
     utilities: ["compare.ts", "fsutil.ts", "logger.ts", "config.ts"],
   },
   contracts: {
-    contracts: ["store.ts", "contracts/errors.ts", "contracts/graph.ts", "contracts/repository.ts"],
+    contracts: ["contracts/errors.ts", "contracts/graph.ts", "contracts/repository.ts", "contracts/store.ts"],
   },
 };
 
@@ -68,7 +68,6 @@ const BASELINE: string[] = [
   "server.ts -> graph.ts",
   "server.ts -> queries.ts",
   "server.ts -> stores.ts",
-  "store.ts -> projection.ts",
 ];
 
 // The src files that import each external package.

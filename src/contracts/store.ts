@@ -1,11 +1,21 @@
-import type { Projection, Row } from "./projection.ts";
-
 // The graph store port. Domain code (queries.ts, sync.ts) depends only on these interfaces;
 // each backend (today ladybug.ts) implements them in its own query dialect. Readers get
 // GraphReader, the loader gets GraphWriter, ad-hoc queries go through RawQueryPort (interface
 // segregation). Backend selection lives in stores.ts (composition root).
 
-export type { Row } from "./projection.ts";
+export type Row = Record<string, unknown>;
+
+export type ProjectedNode = { label: string; props: Row };
+export type ProjectedRel = { type: string; s: string; t: string; p: Row };
+
+export type Projection = {
+  repo: string;
+  nodes: ProjectedNode[];
+  rels: ProjectedRel[];
+  /** Nodes without a parent in the index: the repo node CONTAINS them. */
+  roots: string[];
+  meta: { path: string | null; head: string | null; generator: string; stats: string };
+};
 
 export type EntityRow = {
   id: string;

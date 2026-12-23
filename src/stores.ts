@@ -1,7 +1,7 @@
 import type { StoreConfig } from "./config.ts";
+import type { GraphStore } from "./contracts/store.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { PROJECTION_VERSION } from "./projection.ts";
-import type { GraphStore } from "./store.ts";
 
 // Composition root for graph stores: how a target is identified and how a store is opened. Only
 // the LadybugDB backend exists; adding another means a new adapter, a new StoreConfig variant and

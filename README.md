@@ -25,7 +25,7 @@ Start here: [what it is and how it works](https://github.com/luisbonilla90/codeg
   `__all__` and star imports are not bound; `.pyi` is skipped; dynamic calls (`getattr`, `eval`) are out.
 - Per entity: stable id, range, LOC, cyclomatic complexity, exported flag, fan-in/out. Per file: git churn,
   commits, authors (count only), last change, co-change coupling. No source code is stored anywhere.
-- Graph store behind one port (`src/store.ts`), implemented by LadybugDB (`src/ladybug.ts`); domain queries
+- Graph store behind one port (`src/contracts/store.ts`), implemented by LadybugDB (`src/ladybug.ts`); domain queries
   never see the dialect and a contract test suite pins the port for any future adapter. Reloaded per repo when the
   working tree changes (stat + HEAD check before each query, lock file across processes). The JSON index stays
   the source of truth.
