@@ -1,16 +1,8 @@
+import { BaseError } from "./contracts/errors.ts";
 import { runGit } from "./git.ts";
 
 // Base-branch resolution for diff_vs_base: which commit is the work compared against. Only
 // rev-parse and merge-base run (read-only plumbing, no work-tree access).
-
-export class BaseError extends Error {
-  readonly code: "not-a-repo" | "invalid-ref" | "missing-ref" | "no-merge-base";
-  constructor(code: BaseError["code"], message: string) {
-    super(message);
-    this.name = "BaseError";
-    this.code = code;
-  }
-}
 
 export type ResolvedBase = {
   /** The ref name that was resolved. */

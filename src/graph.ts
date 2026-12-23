@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { NotFoundError } from "./contracts/errors.ts";
 
 // Graph format of the JSON index (only the fields used here).
 export type GraphNode = {
@@ -16,9 +17,6 @@ export type Graph = { nodes: GraphNode[]; links: GraphLink[] };
 export type Entity = { name: string; type?: string; start?: number; end?: number };
 export type EntityRef = Entity & { file?: string };
 export type Relationship = { type?: string; source: EntityRef; target: EntityRef; data?: unknown };
-
-/** A lookup that found nothing; reported to the client as a tool error without the "Error: " prefix. */
-export class NotFoundError extends Error {}
 
 export function loadGraph(indexPath: string): Graph {
   if (!existsSync(indexPath)) {

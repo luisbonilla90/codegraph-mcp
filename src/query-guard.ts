@@ -9,7 +9,7 @@
 //   - no `;`, no backslash anywhere, no adjacent quoted tokens (escape rules differ between
 //     engines; refusing them keeps our tokenization identical to the engine's).
 
-export class UnsafeQueryError extends Error {}
+import { UnsafeQueryError } from "./contracts/errors.ts";
 
 /** Procedures cypher_read may CALL (schema discovery only), lowercase. */
 const ALLOWED_PROCEDURES = new Set(["show_tables", "table_info"]);

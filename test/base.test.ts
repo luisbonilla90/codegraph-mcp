@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { describe, test } from "node:test";
-import { BaseError, resolveBase } from "../src/base.ts";
+import { resolveBase } from "../src/base.ts";
+import { BaseError } from "../src/contracts/errors.ts";
 import { gitRepo, tempDir } from "./helpers.ts";
 
 async function failure(p: Promise<unknown>): Promise<BaseError> {

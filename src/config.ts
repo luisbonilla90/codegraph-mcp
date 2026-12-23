@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, join, normalize, resolve } from "node:path";
+import { UsageError } from "./contracts/errors.ts";
 import { LOG_LEVELS, type LogLevel } from "./logger.ts";
 
 export const USAGE = [
@@ -8,8 +9,6 @@ export const USAGE = [
   "       codegraph-mcp --index-only <directory> [<output.json>]",
   "       codegraph-mcp --sync <directory>",
 ].join("\n");
-
-export class UsageError extends Error {}
 
 export type StoreConfig = { kind: "ladybug"; dir: string };
 

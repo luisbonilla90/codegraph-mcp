@@ -1,4 +1,5 @@
 import { byCodeUnit } from "./compare.ts";
+import { QueryError } from "./contracts/errors.ts";
 import type { EntityRow, GraphReader, RawQueryPort, Row } from "./store.ts";
 
 // Domain queries behind the MCP tools, written against the GraphReader port (no query
@@ -9,8 +10,6 @@ export { CODE_EDGES, type EntityRow } from "./store.ts";
 export const MAX_DEPTH = 5;
 export const MAX_VISITED = 2000;
 export const LIST_CAP = 60;
-
-export class QueryError extends Error {}
 
 function clean<T extends Row>(row: T): T {
   const out: Row = {};
