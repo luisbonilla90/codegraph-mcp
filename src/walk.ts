@@ -35,7 +35,8 @@ export function isExcludedDirectory(name: string): boolean {
 export const MAX_FILE_BYTES = 1024 * 1024;
 /** A line this long in the first bytes of a file marks it as bundled/minified output. */
 export const MINIFIED_LINE_CHARS = 1000;
-const SNIFF_BYTES = 64 * 1024;
+/** How many first bytes of a file are checked for minified lines. */
+export const SNIFF_BYTES = 64 * 1024;
 
 export type WalkResult = { files: SourceFile[]; skipped: Skipped[]; source: "git" | "fs" };
 

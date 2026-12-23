@@ -25,6 +25,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
   engines: {
     indexing: [
       "ts-indexer.ts",
+      "ts-indexer/commit-fs.ts",
       "ts-indexer/context.ts",
       "ts-indexer/discover.ts",
       "ts-indexer/edges.ts",
@@ -42,7 +43,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
   access: {
     "graph-store": ["ladybug.ts", "stores.ts", "projection.ts", "query-guard.ts"],
     index: ["graph.ts", "access/index-access.ts"],
-    repository: ["git.ts", "walk.ts", "base.ts"],
+    repository: ["git.ts", "walk.ts", "base.ts", "access/repository-access.ts"],
   },
   utilities: {
     utilities: ["compare.ts", "fsutil.ts", "logger.ts", "config.ts"],
@@ -75,7 +76,7 @@ const PACKAGES: Record<string, string[]> = {
   "@ladybugdb/core": ["ladybug.ts"],
   "@modelcontextprotocol/sdk": ["cli.ts", "index.ts", "server.ts"],
   typescript: [
-    "base-index.ts",
+    "ts-indexer/commit-fs.ts",
     "ts-indexer/context.ts",
     "ts-indexer/discover.ts",
     "ts-indexer/edges.ts",
