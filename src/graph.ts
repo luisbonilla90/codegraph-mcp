@@ -1,22 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { NotFoundError } from "./contracts/errors.ts";
-
-// Graph format of the JSON index (only the fields used here).
-export type GraphNode = {
-  id: string;
-  name?: string;
-  type?: string;
-  file_id?: string;
-  parent_id?: string;
-  path?: string;
-  data?: { children?: string[]; start?: number; end?: number; [key: string]: unknown };
-};
-export type GraphLink = { source_id: string; target_id: string; type?: string; data?: unknown };
-export type Graph = { nodes: GraphNode[]; links: GraphLink[] };
-
-export type Entity = { name: string; type?: string; start?: number; end?: number };
-export type EntityRef = Entity & { file?: string };
-export type Relationship = { type?: string; source: EntityRef; target: EntityRef; data?: unknown };
+import type { Entity, EntityRef, Graph, GraphLink, GraphNode, Relationship } from "./contracts/graph.ts";
 
 export function loadGraph(indexPath: string): Graph {
   if (!existsSync(indexPath)) {

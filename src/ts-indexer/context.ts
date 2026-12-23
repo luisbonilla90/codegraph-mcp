@@ -1,6 +1,6 @@
 import type ts from "typescript";
+import type { SourceFile } from "../contracts/repository.ts";
 import type { GraphBuilder } from "../index-common.ts";
-import type { SourceFile } from "../walk.ts";
 import type { TsProgram } from "./program.ts";
 
 /** One indexed source file as seen by the passes. */

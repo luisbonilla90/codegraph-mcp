@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import type { Graph, GraphLink, GraphNode } from "../src/contracts/graph.ts";
 import { diffGraphs } from "../src/diff.ts";
-import type { Graph, GraphLink, GraphNode } from "../src/graph.ts";
 import { buildIndex } from "../src/ts-indexer.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 

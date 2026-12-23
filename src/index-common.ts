@@ -1,32 +1,12 @@
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { byCodeUnit } from "./compare.ts";
-import type { Graph, GraphLink, GraphNode } from "./graph.ts";
-import type { Skipped } from "./walk.ts";
+import type { BuiltinGraph, EntityKind, GraphLink, GraphNode, IndexStats, LinkKind } from "./contracts/graph.ts";
+import type { Skipped } from "./contracts/repository.ts";
 
 // Language-agnostic building blocks of the builtin indexers: stable ids, ordinals, test-path rules,
 // stats, and the graph assembler (folders, files, entities, de-duplicated links, fan-in/out, final
 // sorting). Must not import the TypeScript compiler so another language indexer can reuse it.
-
-export type EntityKind = "Function" | "Method" | "Class" | "Interface" | "Type" | "Enum" | "Namespace";
-export type LinkKind = "Call" | "Reference" | "Inheritance" | "Implementation" | "Override" | "Import";
-
-export type IndexStats = {
-  files: number;
-  entities: number;
-  links: Record<LinkKind, number>;
-  /** Call sites whose callee could not be resolved to any declaration. */
-  unresolvedCalls: number;
-  /** Call sites resolved to declarations outside the indexed sources (libraries, builtins). */
-  externalCalls: number;
-  /** Relative imports that did not resolve to an indexed file. */
-  unresolvedImports: number;
-  syntaxErrors: { file: string; message: string }[];
-  skipped: Skipped[];
-  ms: number;
-};
-
-export type BuiltinGraph = Graph & { path: string; repo: string; generator: string; stats: IndexStats };
 
 const TEST_FILE =
   /(^|\/)(__tests__|__test__|tests?|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/i;

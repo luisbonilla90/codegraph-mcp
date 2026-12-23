@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type { Graph } from "../src/graph.ts";
+import type { Graph } from "../src/contracts/graph.ts";
 import {
   buildProjection,
   chunks,

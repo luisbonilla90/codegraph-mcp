@@ -1,5 +1,6 @@
 import type { Node } from "web-tree-sitter";
-import type { EntityKind, GraphBuilder } from "../index-common.ts";
+import type { EntityKind } from "../contracts/graph.ts";
+import type { GraphBuilder } from "../index-common.ts";
 
 // Python call and heritage facts. Collected per file while the tree is alive (raw: names and
 // receiver chains, never source text), resolved across files once every file is discovered.

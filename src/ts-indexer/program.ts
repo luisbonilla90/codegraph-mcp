@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { extname, join } from "node:path";
 import ts from "typescript";
-import type { SourceFile } from "../walk.ts";
+import type { IndexFs, SourceFile } from "../contracts/repository.ts";
 
 /** Bare specifier → package name ("@scope/pkg/x" → "@scope/pkg", "node:fs" → "node:fs"). */
 export function packageName(spec: string): string {
@@ -13,15 +13,6 @@ export function packageName(spec: string): string {
 function isRelativeSpecifier(spec: string): boolean {
   return spec.startsWith("./") || spec.startsWith("../") || spec === "." || spec === ".." || spec.startsWith("/");
 }
-
-/** File-system view the indexer reads through; defaults to the real one (ts.sys). */
-export type IndexFs = {
-  fileExists(p: string): boolean;
-  readFile(p: string): string | undefined;
-  directoryExists(p: string): boolean;
-  getDirectories(p: string): string[];
-  realpath(p: string): string;
-};
 
 /** Resolution result per (containing file, specifier): indexed file, external package or unresolved. */
 export type Resolution = { file?: SourceFile; external?: string };

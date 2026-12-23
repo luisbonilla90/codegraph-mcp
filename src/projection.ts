@@ -1,5 +1,5 @@
-import type { GitHistory } from "./git.ts";
-import type { Graph, GraphNode } from "./graph.ts";
+import type { Graph, GraphNode } from "./contracts/graph.ts";
+import type { GitHistory } from "./contracts/repository.ts";
 
 // Backend-agnostic projection of the JSON index into nodes and relationships. Every graph
 // store loads the same Projection, so what a query can see does not depend on the backend. Never carries source code: only scalars and homogeneous lists.

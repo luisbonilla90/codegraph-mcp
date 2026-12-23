@@ -4,10 +4,9 @@ import { join } from "node:path";
 import { dirname } from "node:path";
 import { describe, test } from "node:test";
 import ts from "typescript";
-import type { GraphNode } from "../src/graph.ts";
+import type { BuiltinGraph, GraphNode } from "../src/contracts/graph.ts";
+import type { IndexFs } from "../src/contracts/repository.ts";
 import {
-  type BuiltinGraph,
-  type IndexFs,
   buildIndex,
   buildIndexFrom,
   cyclomatic,

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import type { Node } from "web-tree-sitter";
+import type { SourceFile } from "./contracts/repository.ts";
 import { type GraphBuilder, OrdinalCounter, isTestEntry, isTestPath, stableId } from "./index-common.ts";
 import {
   type Binding,
@@ -13,7 +14,6 @@ import {
   resolveFacts,
 } from "./py-indexer/calls.ts";
 import { pythonParser } from "./py-indexer/grammar.ts";
-import type { SourceFile } from "./walk.ts";
 
 // Builtin Python indexer (tree-sitter, WASM). Syntax only: no type checking, no execution of repo
 // code. Entities (Function/Method/Class), `exported`, cyclomatic complexity and Import edges with

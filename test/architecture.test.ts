@@ -48,7 +48,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
     utilities: ["compare.ts", "fsutil.ts", "logger.ts", "config.ts"],
   },
   contracts: {
-    contracts: ["store.ts", "contracts/errors.ts"],
+    contracts: ["store.ts", "contracts/errors.ts", "contracts/graph.ts", "contracts/repository.ts"],
   },
 };
 
@@ -65,8 +65,6 @@ const MAY_IMPORT: Record<Layer, Layer[]> = {
 // Known violations. This list may only shrink: never add an entry to make a change pass.
 const BASELINE: string[] = [
   "cli.ts -> stores.ts",
-  "projection.ts -> git.ts",
-  "projection.ts -> graph.ts",
   "server.ts -> graph.ts",
   "server.ts -> queries.ts",
   "server.ts -> stores.ts",

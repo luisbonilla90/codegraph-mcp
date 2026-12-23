@@ -1,6 +1,6 @@
 import ts from "typescript";
+import type { SourceFile } from "../contracts/repository.ts";
 import { OrdinalCounter, isTestEntry, isTestPath } from "../index-common.ts";
-import type { SourceFile } from "../walk.ts";
 import type { FileCtx, TsContext } from "./context.ts";
 import { entityOf, unwrapExpression } from "./entities.ts";
 import { cyclomatic, fileMetrics, lineAt } from "./metrics.ts";
