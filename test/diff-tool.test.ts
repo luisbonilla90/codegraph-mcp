@@ -115,6 +115,26 @@ describe("diffVsBase", () => {
     assert.deepEqual(w.testsToRun, [...(w.testsToRun ?? [])].sort());
   });
 
+  test("an entity edited in place is reported as modified", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("checkout", "-q", "-b", "edit");
+    writeFiles(repo.root, {
+      "src/a.ts": "export function a(x = 0) { return 1; }\n",
+      "src/user.ts": "import { old } from './old';\nexport function user() { return old() + 1; }\n",
+    });
+    const r = await callTool(config, "diff_vs_base", {}, deps);
+    const d = JSON.parse(r.content[0].text);
+    assert.deepEqual(d.entities.modified.items, [
+      { file: "src/a.ts", kind: "Function", qname: "a", line: 0, change: "signature" },
+      { file: "src/user.ts", kind: "Function", qname: "user", line: 1, change: "body" },
+    ]);
+    assert.equal(d.entities.added.total + d.entities.removed.total, 0);
+    assert.ok(!r.content[0].text.includes("Hash"), "hashes are not part of the output");
+    const rows = await callTool(config, "cypher_read", { query: "MATCH (n:CodeNode) RETURN n.*" }, deps);
+    assert.notEqual(rows.isError, true);
+    assert.ok(!/sigHash|bodyHash/.test(rows.content[0].text), "hashes are not in the graph store");
+  });
+
   test("brokenDependents skips dependents in modified files", async (t) => {
     const { repo, config, deps } = setup(t);
     repo.git("checkout", "-q", "-b", "fix");

@@ -1,6 +1,6 @@
 # Spike 003 — Detectar entidades "modificadas" sin guardar código fuente
 
-**Estado:** pendiente · **Tipo:** spike (timebox 2 días) · **Bloquea:** la tool `diff_vs_base` (base = merge-base)
+**Estado:** hecho (ver "Definición final") · **Tipo:** spike (timebox 2 días) · **Bloquea:** la tool `diff_vs_base` (base = merge-base)
 
 ## Pregunta
 
@@ -53,3 +53,20 @@ Guardar la base en el store, la tool `diff_vs_base`, detección de renombres por
 
 Ver la memoria de riesgos base/delta (puntos 5, 6 y 7): ordinales, "modificado" indetectable y diff de
 aristas global.
+
+## Definición final
+
+Cada entidad del índice guarda `sigHash` y, si tiene cuerpo, `bodyHash` (16 hex de sha256 sobre los tokens
+normalizados; `src/ts-indexer/fingerprint.ts` y `src/py-indexer/fingerprint.ts`). No llegan al grafo ni a la salida de
+las tools.
+
+- No cambian con espacios, comentarios, punto y coma, comas, estilo de comillas ni paréntesis redundantes.
+- Las entidades anidadas se excluyen de su contenedor; las firmas de sobrecarga pertenecen a la implementación.
+- Firma: todo salvo el cuerpo (en clases, también las declaraciones de miembros que no son entidades). Cuerpo: el de
+  la función; en clases, inicializadores de campos y bloques estáticos (en Python, el bloque). Interfaces, tipos y
+  enums son solo firma.
+- `diff_vs_base` empareja homónimos por ambos hashes, luego cuerpo, luego firma, luego orden, y reporta
+  `entities.modified` con `change: "signature"` (también si cambia `exported`) o `"body"`.
+
+Límites: los cambios fuera de toda entidad (imports, constantes de módulo) y los de solo comentarios se ven solo como
+archivo modificado; una entidad movida a otro archivo sigue siendo baja + alta (no se implementó `moved`).

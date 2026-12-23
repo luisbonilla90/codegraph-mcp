@@ -2,7 +2,8 @@ import ts from "typescript";
 import type { SourceFile } from "../contracts/repository.ts";
 import { OrdinalCounter, isTestEntry, isTestPath } from "../index-common.ts";
 import type { FileCtx, TsContext } from "./context.ts";
-import { entityOf, unwrapExpression } from "./entities.ts";
+import { type EntityDecl, entityOf, unwrapExpression } from "./entities.ts";
+import { fingerprinter, overloadsOf } from "./fingerprint.ts";
 import { cyclomatic, fileMetrics, lineAt } from "./metrics.ts";
 
 /** Pass 0: File and Folder nodes plus syntax errors; fills `ctx.files`. */
@@ -44,17 +45,42 @@ function objectLiteralPrefix(node: ts.Node, prefix: string): string {
   return objectName ? (prefix ? `${prefix}.${objectName}` : objectName) : prefix;
 }
 
+type Found = { decl: EntityDecl; overloads: ts.Node[] };
+
+/**
+ * All entity declarations of a file, and the nodes each of them owns. Known before the first one is
+ * added, because a container's fingerprint leaves the nested entities out.
+ */
+function findEntities(sf: ts.SourceFile): { found: Map<ts.Node, Found>; owned: Set<ts.Node> } {
+  const found = new Map<ts.Node, Found>();
+  const owned = new Set<ts.Node>();
+  const visit = (node: ts.Node): void => {
+    const decl = entityOf(node);
+    if (decl) {
+      const overloads = overloadsOf(node);
+      found.set(node, { decl, overloads });
+      for (const n of [decl.rangeNode, ...overloads]) owned.add(n);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return { found, owned };
+}
+
 /** Pass 1: entities of one file, in traversal order (ordinals depend on it). */
 function discoverFile(ctx: TsContext, f: FileCtx): void {
   const { sf, file } = f;
   const ordinals = new OrdinalCounter();
+  const { found, owned } = findEntities(sf);
+  const fingerprint = fingerprinter(sf, owned);
   const visit = (node: ts.Node, parentId: string, prefix: string): void => {
-    const decl = entityOf(node);
-    if (!decl) {
+    const entity = found.get(node);
+    if (!entity) {
       const childPrefix = objectLiteralPrefix(node, prefix);
       ts.forEachChild(node, (c) => visit(c, parentId, childPrefix));
       return;
     }
+    const { decl, overloads } = entity;
     const qname = prefix ? `${prefix}.${decl.name}` : decl.name;
     const id = ctx.builder.addEntity({
       fileRel: file.rel,
@@ -70,6 +96,7 @@ function discoverFile(ctx: TsContext, f: FileCtx): void {
         decl.body !== undefined || decl.kind === "Function" || decl.kind === "Method"
           ? cyclomatic(decl.body)
           : undefined,
+      ...fingerprint(decl, overloads),
     });
     for (const d of decl.declNodes) ctx.declToId.set(d, id);
     ctx.ownerOf.set(node, id);

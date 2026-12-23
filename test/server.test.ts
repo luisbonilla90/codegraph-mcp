@@ -150,7 +150,8 @@ describe("MCP protocol surface", () => {
       "CODEGRAPH_BASE_BRANCH",
       "no fetch",
       "second index",
-      "not detected",
+      "entities.modified: signature or body",
+      "only as a modified file",
       "side effects",
     ]) {
       assert.ok(tool?.description?.includes(phrase), phrase);

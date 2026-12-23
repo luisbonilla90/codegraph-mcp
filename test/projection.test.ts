@@ -52,6 +52,8 @@ describe("projection helpers", () => {
         data: {
           children: ["a"],
           content: "secret()",
+          sigHash: "0123456789abcdef",
+          bodyHash: "fedcba9876543210",
           start: 1,
           cc: 2,
           flags: ["a", "b"],

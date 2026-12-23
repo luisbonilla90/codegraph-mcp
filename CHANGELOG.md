@@ -2,6 +2,7 @@
 
 ## 0.4.0
 
+- `diff_vs_base` reports entities changed in place (`entities.modified`, `signature` or `body`); existing indexes are rebuilt once.
 - First release on npm: `npm install -g --allow-scripts=@ladybugdb/core @luisbonilla90/codegraph-mcp`.
 - Removed: the optional external `graph` binary indexer (macOS arm64) and `scripts/install-binary.sh`, so Rust is no longer
   indexable. `CODEGRAPH_INDEXER` accepts only `builtin` (any other value is an error); `CODEGRAPH_BINARY`,

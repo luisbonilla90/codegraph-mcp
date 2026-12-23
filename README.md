@@ -52,7 +52,7 @@ Graph tools (need a graph store; each first brings the graph up to date):
 | `dependencies`    | `path`, `name?`, `depth?` (2)                                                                                                                                            | callees/used types transitively, imported files, external packages                                                                                   |
 | `estimate_change` | `targets[]`, `depth?` (3)                                                                                                                                                | raw signals + uncalibrated S/M/L/XL size with reasons + tests to run                                                                                 |
 | `tests_for`       | `path`, `name?`                                                                                                                                                          | test files reaching the target                                                                                                                       |
-| `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files/entities, new side-effect and introduced edges, broken dependents, tests to run |
+| `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files, entities added, removed or changed in place (signature or body), new side-effect and introduced edges, broken dependents, tests to run |
 | `cypher_read`     | `query`, `params?`                                                                                                                                                       | read-only Cypher on LadybugDB (guarded, read-only connection, 10 s, 200 rows); `$repo` is bound                                                      |
 
 ## Hardened: what changed
@@ -151,10 +151,11 @@ cached per merge-base sha under `$CODEGRAPH_HOME/indexes` (the 3 most recently u
 base sha builds a second full TypeScript program; later calls are a cache hit.
 
 Limitations: `head.dirty` is computed by hashing sources against the `HEAD` tree, so autocrlf/eol/LFS can show files as
-modified on a clean tree; entities are paired by name and order, so homonyms in one file can produce noise (modified
-entities are pending spike 003); `testsToRun` lists whole test files reaching the changed files (impact targets capped at 50, over-reports) plus every added or modified test file;
+modified on a clean tree; an entity counts as modified when the hash of its signature or body tokens differs (layout, comments, semicolons, commas,
+quote style and redundant parentheses do not count; the hashes stay in the JSON index and are never returned); a change outside any entity (imports, top-level constants) or to comments shows
+only as a modified file; homonyms in one file are paired by those hashes, then by order, so editing several at once can mislabel them; `testsToRun` lists whole test files reaching the changed files (impact targets capped at 50, over-reports) plus every added or modified test file;
 a subdirectory root whose tsconfig `extends` a file outside it reads that file from the work tree, not the base commit;
-`brokenDependents` lists only dependents left behind in files unchanged by the branch (same sha in base and head), so a reference in an edited file is never reported; an entity moved to another file still counts as removed (over-reported when unchanged code references it);
+`brokenDependents` lists only dependents left behind in files unchanged by the branch (same sha in base and head), so a reference in an edited file is never reported; an entity moved to another file is still removed + added (over-reported in `brokenDependents` when unchanged code references it);
 a partial or shallow clone without the base objects makes `diff_vs_base` fail (it never fetches);
 in a monorepo, a `node_modules` symlink to a workspace package is read from disk, not from the base commit.
 

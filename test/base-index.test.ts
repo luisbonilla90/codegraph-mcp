@@ -106,6 +106,19 @@ describe("ensureBaseIndex", () => {
     );
   });
 
+  test("entity hashes from git objects equal the work-tree ones, with CRLF and a BOM", async (t) => {
+    const { config, head } = setup(t, {
+      "a.ts": "\ufeffexport function f() {\r\n  return `a\r\nb`;\r\n}\r\n",
+      "b.py": '\ufeffdef g():\r\n    return """a\r\nb"""\r\n',
+    });
+    await prepareIndex(walkSources(config.directory, false));
+    const hashes = (g: BuiltinGraph) =>
+      g.nodes.filter((n) => n.data?.sigHash).map((n) => [n.name, n.data?.sigHash, n.data?.bodyHash]);
+    const got = hashes((await ensureBaseIndex(config, head)).graph);
+    assert.equal(got.length, 2);
+    assert.deepEqual(got, hashes(buildIndex(config.directory, config.repoId)));
+  });
+
   test("a commit with .py files deep-equals the work-tree index, built from git objects", async (t) => {
     const { repo, config, head } = setup(t, {
       "app/__init__.py": "",

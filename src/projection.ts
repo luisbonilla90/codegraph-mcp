@@ -103,7 +103,8 @@ export function nodeProperties(n: GraphNode, repo: string, fileName: string | un
   }
   if (!isFileLike) props.qname = n.name ?? "";
   for (const [k, v] of Object.entries(n.data ?? {})) {
-    if (k === "children" || k === "content") continue;
+    // The entity hashes stay in the index: a short body could be guessed from its hash.
+    if (k === "children" || k === "content" || k === "sigHash" || k === "bodyHash") continue;
     if (isScalar(v) || isScalarList(v)) props[k] = v;
   }
   return props;

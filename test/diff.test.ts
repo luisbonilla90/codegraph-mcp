@@ -48,7 +48,7 @@ describe("diffGraphs", () => {
     const g = graph({ "a.ts": "1" }, [{ id: "x", file: "a.ts", qname: "f", start: 0 }], [["x", "F:a.ts", "Import"]]);
     const d = diffGraphs(g, structuredClone(g));
     assert.deepEqual(d.files, { added: none, removed: none, modified: none });
-    assert.deepEqual(d.entities, { added: none, removed: none, inModifiedFiles: none });
+    assert.deepEqual(d.entities, { added: none, removed: none, modified: none, inModifiedFiles: none });
     assert.deepEqual(d.edges, { sideEffects: none, introduced: none });
     assert.deepEqual(d.brokenDependents, none);
     assert.deepEqual(d.totals, EMPTY_TOTALS);

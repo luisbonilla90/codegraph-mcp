@@ -180,7 +180,7 @@ const TOOL_TABLE: ToolDef[] = [
   {
     name: "diff_vs_base",
     description:
-      "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch). Reports files and entities added/removed, entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run. Entities changed in place ('modified') are not detected yet: only added/removed plus the entities of modified files. The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
+      "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch). Reports files and entities added/removed, entities changed in place (entities.modified: signature or body), entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run. Changes outside any entity (imports, top-level constants) and comment-only edits show only as a modified file; a moved entity is removed + added. The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
     inputSchema: toInputSchema(DiffArgsSchema),
     run: async (args, { config, deps, name }) => {
       const a = parse(DiffArgsSchema, name, args);
