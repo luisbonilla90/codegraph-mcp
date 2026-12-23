@@ -1,0 +1,225 @@
+{
+  "tools": [
+    {
+      "name": "index",
+      "description": "Indexes the codebase to create a graph of entities and relationships.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_file_entities",
+      "description": "Provides a list of all entities within a specified file. Returns a list of entities, including their names, types (e.g., Function, Class, Import), and locations (start and end lines). Use this to explore the contents of a file.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "relative path of the file"
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_entity_relationships",
+      "description": "Lists the relationships (Calls, Inheritance, Implementations) of a specify entity. Returns details about the related entities (source and target) and the type of relationship. Use this to understand how an entity interacts with other parts of the code.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "relative path of the file entity appears in"
+          },
+          "name": {
+            "type": "string",
+            "description": "name of entity"
+          }
+        },
+        "required": ["path", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "find_entity",
+      "description": "Code graph: find functions/classes/methods/types by name or qualified name (Class.method) across the repo. Returns file, line range, kind, size (loc), cyclomatic complexity, fan-in/out and whether it is exported. Use instead of grep to locate a symbol.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "entity name or qualified name (exact; falls back to substring)"
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "impact",
+      "description": "Code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. Call before editing shared code.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "repo-relative file path, e.g. src/server.ts"
+          },
+          "name": {
+            "description": "entity name or qualified name (Class.method); omit to target the whole file",
+            "type": "string"
+          },
+          "depth": {
+            "description": "hops to follow backwards (default 3, max 5)",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "dependencies",
+      "description": "Code graph: what an entity (or file) depends on — callees, referenced types, base classes (transitively), imported files and external packages. Use to understand context before modifying or moving code.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "repo-relative file path, e.g. src/server.ts"
+          },
+          "name": {
+            "description": "entity name or qualified name (Class.method); omit to target the whole file",
+            "type": "string"
+          },
+          "depth": {
+            "description": "hops to follow forwards (default 2, max 5)",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "estimate_change",
+      "description": "Code graph: estimate the size/risk of a change touching the given targets. Returns raw signals (dependents, files, modules crossed, exported API, complexity, test coverage, git churn, hidden co-change coupling), an uncalibrated S/M/L/XL size with reasons, and the tests to run. Call when planning a feature or bugfix.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "targets": {
+            "minItems": 1,
+            "maxItems": 50,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "repo-relative file path, e.g. src/server.ts"
+                },
+                "name": {
+                  "description": "entity name or qualified name (Class.method); omit to target the whole file",
+                  "type": "string"
+                }
+              },
+              "required": ["path"],
+              "additionalProperties": false
+            },
+            "description": "entities or files the change will modify"
+          },
+          "depth": {
+            "description": "hops for the blast radius (default 3, max 5)",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          }
+        },
+        "required": ["targets"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "tests_for",
+      "description": "Code graph: test files that exercise an entity or file (via calls, references or imports). Use to pick which tests to run after a change.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "repo-relative file path, e.g. src/server.ts"
+          },
+          "name": {
+            "description": "entity name or qualified name (Class.method); omit to target the whole file",
+            "type": "string"
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cypher_read",
+      "description": "Code graph: run a read-only Cypher query on the embedded LadybugDB graph of this repo (writes, LOAD/COPY/INSTALL, settings and procedures other than show_tables/table_info are rejected; 10 s timeout, 200 rows). $repo is bound to this repo. Nodes: a single :CodeNode table (filter on kind: File/Function/Method/Class/Interface/Type/Enum/Folder) with properties id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, exported, fanIn, fanOut, isTest, testEntry (runnable test file), commits, churn; :CodeRepo {id, path, head}. Relationships: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, OVERRIDES, IMPORTS, CO_CHANGES {count}. Python v1 caveats: no type inference (x.m(), self.a.m() unresolved), no re-exports via __init__, import roots are repo and src/ only. Caveats: fanIn/fanOut count only calls and references (not inheritance), are null on File nodes and fanIn includes test callers; CO_CHANGES needs git history.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "description": "read-only Cypher in the active backend's dialect; $repo is bound to this repository"
+          },
+          "params": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "diff_vs_base",
+      "description": "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch). Reports files and entities added/removed, entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run. Entities changed in place ('modified') are not detected yet: only added/removed plus the entities of modified files. The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "base": {
+            "description": "base ref (branch, tag or commit); default: the formal branch",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "maxItems": {
+            "description": "cap per list (default 50, max 500)",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

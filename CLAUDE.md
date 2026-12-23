@@ -36,6 +36,8 @@ logic over the port, no Cypher) · sync (freshness, lock) · logger (JSON Lines 
   archive, status or diff, no filters or textconv, no lazy fetch (`GIT_NO_LAZY_FETCH=1` + `-c protocol.allow=never`: a
   partial clone fails cleanly) and `--no-show-signature` on `log` (never run `gpg.program`).
 - Index output must stay deterministic (stable ids = hash(repo, path, kind, qname, ordinal); sorted output).
+- Layers and allowed imports are enforced by `test/architecture.test.ts`: a new src file needs an entry in its map, and
+  its list of known violations may only shrink.
 
 ## Code graph (MCP server `codegraph`)
 
