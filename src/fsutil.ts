@@ -12,8 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 
-// Small filesystem helpers shared by the sync, indexer and base-index modules: an exclusive lock
-// file and atomic file writes.
+// Generic filesystem helpers: an exclusive lock file and atomic file writes.
 
 export const LOCK_STALE_MS = 15 * 60 * 1000;
 export const LOCK_WAIT_MS = 20 * 60 * 1000;

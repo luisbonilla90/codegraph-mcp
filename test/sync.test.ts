@@ -4,9 +4,10 @@ import { rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { statePathFor } from "../src/access/index-access.ts";
 import { indexPathFor, resolveConfig } from "../src/config.ts";
 import { closeStores } from "../src/stores.ts";
-import { ensureFresh, resetFreshness, statePathFor } from "../src/sync.ts";
+import { ensureFresh, resetFreshness } from "../src/sync.ts";
 import { GENERATOR } from "../src/ts-indexer.ts";
 import { configFor, gitRepo, gitShim, readJson, tempDir, writeFiles } from "./helpers.ts";
 

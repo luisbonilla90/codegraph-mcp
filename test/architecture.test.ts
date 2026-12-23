@@ -41,7 +41,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
   },
   access: {
     "graph-store": ["ladybug.ts", "stores.ts", "projection.ts", "query-guard.ts"],
-    index: ["graph.ts"],
+    index: ["graph.ts", "access/index-access.ts"],
     repository: ["git.ts", "walk.ts", "base.ts"],
   },
   utilities: {

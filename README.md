@@ -189,6 +189,7 @@ Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself s
 | `test/config.test.ts`       | unit                     | CLI parsing, env vars, defaults, index file naming (compatible with existing indexes)                                                        |
 | `test/graph.test.ts`        | unit                     | query results, sort order, not-found errors, order-independence (50 permutations)                                                            |
 | `test/indexer.test.ts`      | integration (fs)         | index writing, atomicity, permissions, failures, concurrency                                                                                 |
+| `test/index-files.test.ts`  | integration (fs, git)    | index directory on disk: file names, modes, locks, state, base-index cache and cleanup                                                       |
 | `test/server.test.ts`       | MCP, in-process          | tool list and schemas, exact tool output text, errors, re-indexing, determinism, concurrent calls, reads during re-index                     |
 | `test/cli.test.ts`          | entry point, in-process  | exit codes and messages for every startup path                                                                                               |
 | `test/e2e.test.ts`          | black box                | `dist/index.js` as a child process over stdio, `--index-only`, `scripts/index-repo`                                                          |

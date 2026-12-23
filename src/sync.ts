@@ -1,8 +1,15 @@
-import { mkdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { type Config, type StoreConfig, indexPathFor, repoHash } from "./config.ts";
+import {
+  type IndexState,
+  STATE_VERSION,
+  ensureIndexDir,
+  indexExists,
+  readState,
+  withIndexLock,
+  writeIndex,
+  writeState,
+} from "./access/index-access.ts";
+import { type Config, type StoreConfig, indexPathFor } from "./config.ts";
 import type { GraphStore } from "./contracts/store.ts";
-import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { gitHead, readHistory } from "./git.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { type ProjectionStats, buildProjection, projectionStats } from "./projection.ts";
@@ -16,18 +23,8 @@ import { walkSources } from "./walk.ts";
 // serializes work across processes (several MCP servers on one repo); within a process,
 // concurrent callers share the same in-flight sync.
 
-export const STATE_VERSION = 2;
 /** A freshness check this recent is trusted without re-walking the tree. */
 export const CHECK_INTERVAL_MS = 2000;
-
-type State = {
-  version: number;
-  generator: string;
-  repoId: string;
-  manifest: Record<string, [number, number]>;
-  head: string | null;
-  store: string | null;
-};
 
 export type SyncResult = {
   status: "fresh" | "reindexed";
@@ -47,23 +44,6 @@ export type ServerDeps = { store: (c: StoreConfig) => Promise<GraphStore>; sync?
 /** Sync dependencies for a tool call: explicit ones, or the defaults sharing the server's store and logger. */
 export const syncDeps = (deps: ServerDeps): SyncDeps =>
   deps.sync ?? { ...defaultSyncDeps, store: deps.store, logger: deps.logger };
-
-export function statePathFor(config: Config): string {
-  return join(config.indexDir, `${repoHash(config.directory)}.state.json`);
-}
-
-function lockPathFor(config: Config): string {
-  return join(config.indexDir, `${repoHash(config.directory)}.lock`);
-}
-
-function readState(path: string): State | undefined {
-  try {
-    const s = JSON.parse(readFileSync(path, "utf-8")) as State;
-    return s.version === STATE_VERSION ? s : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const relCount = (p: ProjectionStats): number => Object.values(p.relationships).reduce((a, b) => a + b, 0);
 
@@ -113,27 +93,21 @@ export function resetFreshness(): void {
 
 async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<SyncResult> {
   const t0 = deps.now();
-  mkdirSync(config.indexDir, { recursive: true, mode: 0o700 });
+  ensureIndexDir(config);
   const { logger } = deps;
-  return withLock(
-    lockPathFor(config),
+  return withIndexLock(
+    config,
     async () => {
-      const statePath = statePathFor(config);
       const indexPath = indexPathFor(config);
       const manifest = manifestOf(config.directory);
       const head = (await gitHead(config.directory)) ?? null;
       const target = storeKey(config.store);
-      const prev = readState(statePath);
-      let indexExists = true;
-      try {
-        statSync(indexPath);
-      } catch {
-        indexExists = false;
-      }
+      const prev = readState(config);
+      const hasIndex = indexExists(config);
 
       let reason: string | undefined;
       if (force) reason = "forced";
-      else if (!prev || !indexExists) reason = "no previous index";
+      else if (!prev || !hasIndex) reason = "no previous index";
       else if (prev.generator !== GENERATOR || prev.repoId !== config.repoId) reason = "indexer changed";
       else if (!sameManifest(prev.manifest, manifest)) reason = "files changed";
       else if (prev.head !== head) reason = "HEAD moved";
@@ -151,7 +125,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
 
       const tBuild = deps.now();
       const graph = await buildIndexAsync(config.directory, config.repoId);
-      writeFileAtomic(indexPath, JSON.stringify(graph));
+      writeIndex(indexPath, graph);
       const { files, entities } = graph.stats;
       logEvent(logger, "info", "index.build", {
         files,
@@ -174,7 +148,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
           rels: relCount(projection),
         });
       }
-      const state: State = {
+      const state: IndexState = {
         version: STATE_VERSION,
         generator: GENERATOR,
         repoId: config.repoId,
@@ -182,7 +156,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
         head,
         store: target,
       };
-      writeFileAtomic(statePath, JSON.stringify(state));
+      writeState(config, state);
       const ms = deps.now() - t0;
       logEvent(logger, "info", "sync", {
         status: "reindexed",
@@ -192,7 +166,6 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
       });
       return { status: "reindexed", reason, ms, files, entities, projection };
     },
-    undefined,
     (ms) => logEvent(logger, "info", "lock.wait", { ms }),
   );
 }

@@ -1,12 +1,20 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
+import {
+  baseIndexPathFor,
+  ensureIndexDir,
+  gcBaseIndexes,
+  readBaseIndex,
+  touchBaseIndex,
+  withBaseIndexLock,
+  writeBaseIndex,
+} from "./access/index-access.ts";
 import { byCodeUnit } from "./compare.ts";
-import { type Config, repoHash } from "./config.ts";
+import type { Config } from "./config.ts";
 import { BaseError } from "./contracts/errors.ts";
 import type { BuiltinGraph } from "./contracts/graph.ts";
 import type { IndexFs, Skipped, SourceFile } from "./contracts/repository.ts";
-import { withLock, writeFileAtomic } from "./fsutil.ts";
 import { type TreeEntry, gitBlobSha, listTree, readBlobs } from "./git.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { GENERATOR, type IndexInput, buildIndexFrom, prepareIndex } from "./ts-indexer.ts";
@@ -15,7 +23,7 @@ import { MAX_FILE_BYTES, classifyPath, looksMinifiedBuffer, walkSources } from "
 // The base side of diff_vs_base: the same builtin index, but built from git objects (ls-tree and
 // cat-file only) instead of the work tree, so nothing is checked out, no smudge/clean filter,
 // hook or fsmonitor can run, and untracked or modified files cannot leak in. Results are cached
-// per merge-base commit under the index directory.
+// per merge-base commit (access/index-access.ts).
 
 /** Same sniff window as walk.ts looksMinified. */
 const SNIFF_BYTES = 64 * 1024;
@@ -149,27 +157,6 @@ export function treeInput(root: string, entries: TreeEntry[], read: (sha: string
   return { ...selectSources(root, blobs.values(), read), fs: treeFs(root, blobs, read) };
 }
 
-/** Cache file of the base index of commit `sha` (hex object id). The generator name has no "/". */
-export function baseIndexPathFor(c: Pick<Config, "directory" | "indexDir">, sha: string): string {
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) throw new Error("base sha must be a full hex commit id");
-  return join(c.indexDir, `${repoHash(c.directory)}.base-${sha}.${GENERATOR.replace(/\//g, "-")}.json`);
-}
-
-function readCache(config: Config, path: string): BuiltinGraph | undefined {
-  try {
-    const g = JSON.parse(readFileSync(path, "utf-8")) as BuiltinGraph;
-    const ok =
-      g.generator === GENERATOR &&
-      g.repo === config.repoId &&
-      g.path === config.directory &&
-      Array.isArray(g.nodes) &&
-      Array.isArray(g.links);
-    return ok ? g : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 const DEFAULT_LIMITS = { maxTotal: MAX_TOTAL_BYTES, chunkBytes: CHUNK_BYTES };
 
 /**
@@ -219,13 +206,13 @@ export async function ensureBaseIndex(
   config: Config,
   sha: string,
   logger: Logger = NOOP_LOGGER,
-  touch: (path: string, when: Date) => void = (p, when) => utimesSync(p, when, when),
+  touch: (path: string, when: Date) => void = touchBaseIndex,
 ): Promise<{ graph: BuiltinGraph; cached: boolean; ms: number }> {
   const t0 = Date.now();
-  const path = baseIndexPathFor(config, sha);
-  mkdirSync(config.indexDir, { recursive: true, mode: 0o700 });
-  return withLock(join(config.indexDir, `${repoHash(config.directory)}.base.lock`), async () => {
-    const hit = readCache(config, path);
+  const path = baseIndexPathFor(config, sha, GENERATOR);
+  ensureIndexDir(config);
+  return withBaseIndexLock(config, async () => {
+    const hit = readBaseIndex(config, sha, GENERATOR);
     if (hit) {
       const now = new Date();
       try {
@@ -252,7 +239,7 @@ export async function ensureBaseIndex(
     const input = treeInput(config.directory, entries, read);
     await prepareIndex(input);
     const graph = buildIndexFrom(config.directory, config.repoId, input);
-    writeFileAtomic(path, JSON.stringify(graph));
+    writeBaseIndex(config, sha, GENERATOR, graph);
     gcBaseIndexes(config, DEFAULT_KEEP);
     const ms = Date.now() - t0;
     logEvent(logger, "info", "index.build", {
@@ -265,25 +252,6 @@ export async function ensureBaseIndex(
     });
     return { graph, cached: false, ms };
   });
-}
-
-/** Deletes all but the `keep` most recently used base indexes of this repo; returns the removed paths. */
-export function gcBaseIndexes(config: Config, keep = DEFAULT_KEEP): string[] {
-  const prefix = `${repoHash(config.directory)}.base-`;
-  let names: string[];
-  try {
-    names = readdirSync(config.indexDir).filter((n) => n.startsWith(prefix) && n.endsWith(".json"));
-  } catch {
-    return []; // no index directory yet
-  }
-  const aged = names.map((n) => ({
-    path: join(config.indexDir, n),
-    mtime: statSync(join(config.indexDir, n)).mtimeMs,
-  }));
-  aged.sort((a, b) => b.mtime - a.mtime || (a.path < b.path ? -1 : 1));
-  const removed = aged.slice(keep).map((a) => a.path);
-  for (const p of removed) rmSync(p, { force: true });
-  return removed.sort(byCodeUnit);
 }
 
 /**
