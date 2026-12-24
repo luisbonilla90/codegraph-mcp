@@ -13,6 +13,7 @@ import {
   type Row,
 } from "../../contracts/store.ts";
 import { byCodeUnit } from "../../utilities/compare.ts";
+import { onExit } from "../../utilities/fsutil.ts";
 import { CORE_REL_TYPES, chunks, groupBy, isScalar } from "./projection.ts";
 import { assertSafeReadQuery } from "./query-guard.ts";
 
@@ -420,6 +421,8 @@ export class LadybugStore implements GraphStore {
       await this.drop(p.repo); // free the reader's buffer pool while building
       const work = mkdtempSync(join(this.dir, `${BUILD_PREFIX}${process.pid}-`)); // 0700
       const tmp = join(work, "db.lbug");
+      const discard = () => rmSync(work, { recursive: true, force: true });
+      const unregister = onExit(discard); // an exit mid-load skips the finally below
       try {
         const db = new lbug.Database(
           tmp,
@@ -439,7 +442,8 @@ export class LadybugStore implements GraphStore {
         chmodSync(tmp, 0o600);
         renameSync(tmp, this.fileFor(p.repo));
       } finally {
-        rmSync(work, { recursive: true, force: true });
+        discard();
+        unregister();
       }
     });
   }
