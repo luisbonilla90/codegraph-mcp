@@ -4,6 +4,7 @@ import os from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { indexPathFor } from "../src/access/index-access.ts";
+import { summarize } from "../src/clients/index-summary.ts";
 import { runIndexer } from "../src/managers/indexer.ts";
 import { resolveConfig } from "../src/utilities/config.ts";
 import { writeFileAtomic } from "../src/utilities/fsutil.ts";
@@ -178,7 +179,7 @@ describe("runIndexer output", () => {
     writeFiles(repo, { "a.ts": "export function a() { return b(); }\nfunction b() {}\n", "bad.ts": "function (\n" });
     const config = resolveConfig(repo, { CODEGRAPH_HOME: join(base, "home") }, os.homedir());
     const output = join(base, "out.json");
-    const r = await runIndexer(config, output);
+    const r = summarize(await runIndexer(config, output));
     assert.match(
       r.stdout,
       /^files=2 entities=2 Call=1 Reference=0 Inheritance=0 Implementation=0 Override=0 Import=0 /,
@@ -194,6 +195,6 @@ describe("runIndexer output", () => {
     const repo = join(base, "repo");
     writeFiles(repo, { "a.ts": "export const a = 1;\n" });
     const config = resolveConfig(repo, { CODEGRAPH_HOME: join(base, "home") }, os.homedir());
-    assert.equal((await runIndexer(config, join(base, "o.json"))).stderr, "");
+    assert.equal(summarize(await runIndexer(config, join(base, "o.json"))).stderr, "");
   });
 });

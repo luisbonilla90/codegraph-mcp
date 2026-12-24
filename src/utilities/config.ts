@@ -3,12 +3,6 @@ import { basename, join, normalize, resolve } from "node:path";
 import { UsageError } from "../contracts/errors.ts";
 import { LOG_LEVELS, type LogLevel } from "./logger.ts";
 
-export const USAGE = [
-  "Usage: codegraph-mcp <directory>",
-  "       codegraph-mcp --index-only <directory> [<output.json>]",
-  "       codegraph-mcp --sync <directory>",
-].join("\n");
-
 export type StoreConfig = { kind: "ladybug"; dir: string };
 
 export type Config = {
@@ -28,12 +22,6 @@ export type Config = {
   /** CODEGRAPH_BASE_BRANCH: base ref used by diff_vs_base when no explicit base is given. */
   baseBranch?: string;
 };
-
-export type Cli =
-  | { mode: "server"; config: Config }
-  /** `output` absent = the repo's own index. */
-  | { mode: "index-only"; config: Config; output?: string }
-  | { mode: "sync"; config: Config };
 
 export const BACKENDS = ["ladybug", "none"] as const;
 
@@ -61,7 +49,7 @@ export function expandHome(filepath: string, homedir: string): string {
   return filepath;
 }
 
-function absolute(filepath: string, homedir: string): string {
+export function absolute(filepath: string, homedir: string): string {
   return normalize(resolve(expandHome(filepath, homedir)));
 }
 
@@ -102,19 +90,4 @@ export function resolveConfig(directoryArg: string, env: Record<string, string |
     logLevel: logLevel as LogLevel,
     ...(env.CODEGRAPH_BASE_BRANCH ? { baseBranch: env.CODEGRAPH_BASE_BRANCH } : {}),
   };
-}
-
-export function parseCli(argv: readonly string[], env: Record<string, string | undefined>, homedir: string): Cli {
-  if (argv[0] === "--index-only") {
-    if (argv.length !== 2 && argv.length !== 3) throw new UsageError(USAGE);
-    const config = resolveConfig(argv[1], env, homedir);
-    const output = argv.length === 3 ? { output: absolute(argv[2], homedir) } : {};
-    return { mode: "index-only", config, ...output };
-  }
-  if (argv[0] === "--sync") {
-    if (argv.length !== 2) throw new UsageError(USAGE);
-    return { mode: "sync", config: resolveConfig(argv[1], env, homedir) };
-  }
-  if (argv.length !== 1 || argv[0].startsWith("--")) throw new UsageError(USAGE);
-  return { mode: "server", config: resolveConfig(argv[0], env, homedir) };
 }

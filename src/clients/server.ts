@@ -4,10 +4,10 @@ import { z } from "zod";
 import { BaseError, NotFoundError, QueryError, UnsafeQueryError } from "../contracts/errors.ts";
 import type { IndexStats } from "../contracts/graph.ts";
 import { type Manager, createManager, defaultServerDeps } from "../managers/codegraph-manager.ts";
-import { summarize } from "../managers/indexer.ts";
 import type { ServerDeps, SyncResult } from "../managers/sync.ts";
 import type { Config } from "../utilities/config.ts";
 import { type LogFields, errorFields, hashQuery, logEvent } from "../utilities/logger.ts";
+import { summarize } from "./index-summary.ts";
 
 export type { ServerDeps };
 
