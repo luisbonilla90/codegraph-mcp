@@ -106,6 +106,14 @@ describe("ensureBaseIndex", () => {
     );
   });
 
+  test("a source file with one long string is kept for a commit too", async (t) => {
+    const source = `${"export const a = 1;\n".repeat(100)}export function f() { return "${"d".repeat(1500)}"; }\n`;
+    const { config, head } = setup(t, { "tool.ts": source });
+    const { graph } = await ensureBaseIndex(config, head);
+    assert.deepEqual(graph.stats.skipped, []);
+    assert.ok(graph.nodes.some((n) => n.name === "f"));
+  });
+
   test("entity hashes from git objects equal the work-tree ones, with CRLF and a BOM", async (t) => {
     const { config, head } = setup(t, {
       "a.ts": "\ufeffexport function f() {\r\n  return `a\r\nb`;\r\n}\r\n",

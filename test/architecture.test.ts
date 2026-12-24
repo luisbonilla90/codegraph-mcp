@@ -7,6 +7,7 @@ import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import ts from "typescript";
+import { walkSources } from "../src/access/repository/walk.ts";
 import { createServer } from "../src/clients/server.ts";
 import { resolveConfig } from "../src/utilities/config.ts";
 import { ROOT, readJson, tempDir } from "./helpers.ts";
@@ -237,6 +238,13 @@ describe("src architecture", () => {
     assert.deepEqual(nonLiteral, [], "import()/require() needs a string literal, or the dependency cannot be checked");
     assert.deepEqual(unresolved, [], "relative specifiers must name an existing .ts file under src/");
     assert.deepEqual(bareBuiltins, [], "import Node builtins with the node: prefix");
+  });
+
+  test("no source file is left out of the index as minified", () => {
+    assert.deepEqual(
+      walkSources(join(ROOT, "src"), false).skipped.filter((s) => s.reason === "minified"),
+      [],
+    );
   });
 
   test("no new layer violations", () => {
