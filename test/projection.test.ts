@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type { Graph } from "../src/contracts/graph.ts";
 import {
   buildProjection,
   chunks,
@@ -10,7 +9,8 @@ import {
   nodeProperties,
   projectionStats,
   relType,
-} from "../src/projection.ts";
+} from "../src/access/graph-store/projection.ts";
+import type { Graph } from "../src/contracts/graph.ts";
 
 describe("projection helpers", () => {
   test("relType maps index link types and normalizes unknown ones", () => {

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync }
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { withLock } from "../src/fsutil.ts";
+import { withLock } from "../src/utilities/fsutil.ts";
 import { ROOT, tempDir, writeFiles } from "./helpers.ts";
 
 describe("withLock", () => {
@@ -100,7 +100,7 @@ describe("withLock", () => {
 function runAndExit(lock: string, body: string): void {
   const script = `
     import { existsSync, writeFileSync, readFileSync } from "node:fs";
-    import { onExit, withLock } from ${JSON.stringify(pathToFileURL(join(ROOT, "src", "fsutil.ts")).href)};
+    import { onExit, withLock } from ${JSON.stringify(pathToFileURL(join(ROOT, "src", "utilities", "fsutil.ts")).href)};
     const lock = ${JSON.stringify(lock)};
     ${body}
   `;

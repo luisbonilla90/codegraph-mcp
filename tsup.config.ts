@@ -13,7 +13,7 @@ const wasmFiles = ["web-tree-sitter/tree-sitter.wasm", "tree-sitter-python/tree-
 
 export default defineConfig({
   entry: {
-    index: "src/index.ts",
+    index: "src/clients/index.ts",
   },
   sourcemap: true,
   onSuccess: async () => {

@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { type TestContext, before, describe, test } from "node:test";
+import { walkSources } from "../src/access/repository/walk.ts";
 import type { BuiltinGraph } from "../src/contracts/graph.ts";
-import { diffGraphs } from "../src/diff.ts";
-import { buildIndex, prepareIndex } from "../src/ts-indexer.ts";
-import { walkSources } from "../src/walk.ts";
+import { diffGraphs } from "../src/engines/diff.ts";
+import { buildIndex, prepareIndex } from "../src/engines/indexing/ts-indexer.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 function index(t: Pick<TestContext, "after">, file: string, source: string): BuiltinGraph {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { dirname } from "node:path";
 import { describe, test } from "node:test";
 import ts from "typescript";
+import { walkSources } from "../src/access/repository/walk.ts";
 import type { BuiltinGraph, GraphNode } from "../src/contracts/graph.ts";
 import type { IndexFs } from "../src/contracts/repository.ts";
 import {
@@ -14,8 +15,7 @@ import {
   isTestPath,
   packageName,
   stableId,
-} from "../src/ts-indexer.ts";
-import { walkSources } from "../src/walk.ts";
+} from "../src/engines/indexing/ts-indexer.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];

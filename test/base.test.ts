@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { describe, test } from "node:test";
-import { resolveBase } from "../src/base.ts";
+import { resolveBase } from "../src/access/repository/base.ts";
 import { BaseError } from "../src/contracts/errors.ts";
 import { gitRepo, tempDir } from "./helpers.ts";
 

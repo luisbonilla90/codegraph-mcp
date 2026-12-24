@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import { loadGraph } from "../src/access/index-access.ts";
 import { NotFoundError } from "../src/contracts/errors.ts";
 import type { Graph, GraphNode } from "../src/contracts/graph.ts";
-import { listEntityRelationships, listFileEntities } from "../src/graph.ts";
+import { listEntityRelationships, listFileEntities } from "../src/engines/analysis/graph.ts";
 import { tempDir } from "./helpers.ts";
 
 // Hand-built graph in the index format:

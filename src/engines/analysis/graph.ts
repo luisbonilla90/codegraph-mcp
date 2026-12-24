@@ -1,0 +1,101 @@
+import { NotFoundError } from "../../contracts/errors.ts";
+import type { Entity, EntityRef, Graph, GraphLink, GraphNode, Relationship } from "../../contracts/graph.ts";
+
+// All results are sorted, so they do not depend on the order of nodes, children and links in the
+// index. Output for the same repository is therefore byte-for-byte stable.
+function compareValues(a: unknown, b: unknown): number {
+  if (a === b) return 0;
+  if (a === undefined || a === null) return 1;
+  if (b === undefined || b === null) return -1;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  const sa = typeof a === "string" ? a : JSON.stringify(a);
+  const sb = typeof b === "string" ? b : JSON.stringify(b);
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+function compareBy<T>(...keys: ((item: T) => unknown)[]): (a: T, b: T) => number {
+  return (a, b) => {
+    for (const key of keys) {
+      const c = compareValues(key(a), key(b));
+      if (c !== 0) return c;
+    }
+    return 0;
+  };
+}
+
+const entityOrder = compareBy<EntityRef>(
+  (e) => e.file,
+  (e) => e.start,
+  (e) => e.end,
+  (e) => e.name,
+  (e) => e.type,
+);
+
+const relationshipOrder = compareBy<Relationship>(
+  (r) => r.type,
+  (r) => r.source.file,
+  (r) => r.source.start,
+  (r) => r.source.end,
+  (r) => r.source.name,
+  (r) => r.source.type,
+  (r) => r.target.file,
+  (r) => r.target.start,
+  (r) => r.target.end,
+  (r) => r.target.name,
+  (r) => r.target.type,
+  (r) => r.data,
+);
+
+function findFile(graph: Graph, path: string): GraphNode {
+  const fileNode = graph.nodes.find((n) => n?.type === "File" && n.name === path);
+  if (!fileNode) throw new NotFoundError(`File not found: ${path}`);
+  return fileNode;
+}
+
+function indexById(graph: Graph): Map<string, GraphNode> {
+  return new Map(graph.nodes.filter((n) => n).map((n) => [n.id, n]));
+}
+
+/** Top-level entities of a file (direct children of the File node), sorted by position. */
+export function listFileEntities(graph: Graph, path: string): Entity[] {
+  const byId = indexById(graph);
+  const fileNode = findFile(graph, path);
+  return (fileNode.data?.children ?? [])
+    .map((id) => byId.get(id))
+    .filter((n): n is GraphNode & { name: string } => Boolean(n?.name))
+    .map((n) => ({ name: n.name, type: n.type, start: n.data?.start, end: n.data?.end }))
+    .sort(entityOrder);
+}
+
+/**
+ * Relationships (both directions) of every entity named `name` in file `path`. A file
+ * can hold several entities with the same name (e.g. methods `run` in two classes);
+ * all of them are included. Links whose endpoints are missing from the graph are dropped.
+ */
+export function listEntityRelationships(graph: Graph, path: string, name: string): Relationship[] {
+  const byId = indexById(graph);
+  const fileNode = findFile(graph, path);
+  const entityIds = new Set(
+    graph.nodes.filter((n) => n && n.name === name && n.file_id === fileNode.id).map((n) => n.id),
+  );
+  if (entityIds.size === 0) throw new NotFoundError(`Entity not found: ${name} in ${path}`);
+
+  const ref = (n: GraphNode): EntityRef => ({
+    name: n.name as string,
+    type: n.type,
+    start: n.data?.start,
+    end: n.data?.end,
+    file: n.file_id === undefined ? undefined : byId.get(n.file_id)?.name,
+  });
+
+  // Each link is visited once, so a link between two matching entities is reported once.
+  const relationships: Relationship[] = [];
+  for (const link of graph.links) {
+    if (!link || !(entityIds.has(link.source_id) || entityIds.has(link.target_id))) continue;
+    const s = byId.get(link.source_id);
+    const t = byId.get(link.target_id);
+    if (!s || !t) continue;
+    relationships.push({ type: link.type, source: ref(s), target: ref(t), data: link.data });
+  }
+  return relationships.sort(relationshipOrder);
+}

@@ -6,11 +6,11 @@ import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { closeStores, openStore } from "../src/access/graph-store/stores.ts";
 import { indexPathFor } from "../src/access/index-access.ts";
-import { type MainDeps, type ShutdownReason, main } from "../src/cli.ts";
-import { type Config, USAGE, resolveConfig } from "../src/config.ts";
-import type { LogFields, Logger } from "../src/logger.ts";
-import { closeStores, openStore } from "../src/stores.ts";
+import { type MainDeps, type ShutdownReason, main } from "../src/clients/cli.ts";
+import { type Config, USAGE, resolveConfig } from "../src/utilities/config.ts";
+import type { LogFields, Logger } from "../src/utilities/logger.ts";
 import { envFor, fileMode, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];

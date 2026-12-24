@@ -5,12 +5,12 @@ import { rmSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { type Config, resolveConfig } from "../src/config.ts";
-import { diffVsBase } from "../src/diff-tool.ts";
-import type { LogFields, LogLevel, Logger } from "../src/logger.ts";
-import { type ServerDeps, callTool } from "../src/server.ts";
-import { closeStores, openStore } from "../src/stores.ts";
-import { resetFreshness } from "../src/sync.ts";
+import { closeStores, openStore } from "../src/access/graph-store/stores.ts";
+import { type ServerDeps, callTool } from "../src/clients/server.ts";
+import { diffVsBase } from "../src/managers/diff-tool.ts";
+import { resetFreshness } from "../src/managers/sync.ts";
+import { type Config, resolveConfig } from "../src/utilities/config.ts";
+import type { LogFields, LogLevel, Logger } from "../src/utilities/logger.ts";
 import { gitRepo, tempDir, writeFiles } from "./helpers.ts";
 
 type T = Parameters<typeof tempDir>[0];

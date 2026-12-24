@@ -6,15 +6,22 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { closeStores, openStore } from "../src/access/graph-store/stores.ts";
 import { statePathFor } from "../src/access/index-access.ts";
-import { type Config, type StoreConfig, resolveConfig } from "../src/config.ts";
+import { callTool } from "../src/clients/server.ts";
 import type { GraphStore } from "../src/contracts/store.ts";
+import {
+  cypherRead,
+  dependencies,
+  estimateChange,
+  findEntity,
+  impact,
+  testsFor,
+} from "../src/engines/analysis/queries.ts";
+import { buildIndex } from "../src/engines/indexing/ts-indexer.ts";
 import { NO_STORE_MESSAGE } from "../src/managers/codegraph-manager.ts";
-import { cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "../src/queries.ts";
-import { callTool } from "../src/server.ts";
-import { closeStores, openStore } from "../src/stores.ts";
-import { ensureFresh, resetFreshness } from "../src/sync.ts";
-import { buildIndex } from "../src/ts-indexer.ts";
+import { ensureFresh, resetFreshness } from "../src/managers/sync.ts";
+import { type Config, type StoreConfig, resolveConfig } from "../src/utilities/config.ts";
 import { readJson, writeFiles } from "./helpers.ts";
 
 export type Backend = {

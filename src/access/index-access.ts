@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
-import { byCodeUnit } from "../compare.ts";
-import type { Config } from "../config.ts";
 import type { BuiltinGraph, Graph } from "../contracts/graph.ts";
-import { withLock, writeFileAtomic } from "../fsutil.ts";
+import { byCodeUnit } from "../utilities/compare.ts";
+import type { Config } from "../utilities/config.ts";
+import { withLock, writeFileAtomic } from "../utilities/fsutil.ts";
 
 // The files of the index directory: the JSON index, the sync state, the base-index cache and the
 // lock files. Their names, permissions, reads, writes and cleanup live here; when to use them is

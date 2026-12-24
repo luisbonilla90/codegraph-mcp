@@ -15,7 +15,7 @@ import os from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type Config, resolveConfig } from "../src/config.ts";
+import { type Config, resolveConfig } from "../src/utilities/config.ts";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** Canonical temp directory (macOS: /private/var/...), removed when the test finishes. */

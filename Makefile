@@ -28,5 +28,5 @@ install-hooks: .git/hooks/pre-commit ## Install pre-commit hooks
 .PHONY: package
 package: dist/index.js ## Package using tsup
 
-dist/index.js: src/*.ts package.json tsconfig.json tsup.config.ts
+dist/index.js: $(shell find src -name '*.ts') package.json tsconfig.json tsup.config.ts
 	bun run tsup

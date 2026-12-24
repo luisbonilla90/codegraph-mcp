@@ -4,11 +4,11 @@ import { rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { closeStores } from "../src/access/graph-store/stores.ts";
 import { indexPathFor, statePathFor } from "../src/access/index-access.ts";
-import { resolveConfig } from "../src/config.ts";
-import { closeStores } from "../src/stores.ts";
-import { ensureFresh, resetFreshness } from "../src/sync.ts";
-import { GENERATOR } from "../src/ts-indexer.ts";
+import { GENERATOR } from "../src/engines/indexing/ts-indexer.ts";
+import { ensureFresh, resetFreshness } from "../src/managers/sync.ts";
+import { resolveConfig } from "../src/utilities/config.ts";
 import { configFor, gitRepo, gitShim, readJson, tempDir, writeFiles } from "./helpers.ts";
 
 describe("ensureFresh git usage", () => {
