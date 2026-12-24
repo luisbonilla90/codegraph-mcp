@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
-import { ensureIndexDir, withIndexLock, writeIndex } from "./access/index-access.ts";
-import { type Config, indexPathFor } from "./config.ts";
+import { ensureIndexDir, indexPathFor, withIndexLock, writeIndex } from "./access/index-access.ts";
+import type { Config } from "./config.ts";
 import type { BuiltinGraph, IndexStats } from "./contracts/graph.ts";
 import { buildIndexAsync } from "./ts-indexer.ts";
 
@@ -34,7 +34,7 @@ export function summarize(s: IndexStats): IndexerResult {
 }
 
 /** Indexes the repo into `output`; the repo's own index is written under the sync lock. */
-export async function runIndexer(config: Config, output: string): Promise<IndexerResult> {
+export async function runIndexer(config: Config, output = indexPathFor(config)): Promise<IndexerResult> {
   assertDirectory(config.directory);
   ensureIndexDir(config);
   const build = () => indexWorkTree(config, output);

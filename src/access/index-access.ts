@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { byCodeUnit } from "../compare.ts";
-import { type Config, indexPathFor, repoHash } from "../config.ts";
+import type { Config } from "../config.ts";
 import type { BuiltinGraph, Graph } from "../contracts/graph.ts";
 import { withLock, writeFileAtomic } from "../fsutil.ts";
 
@@ -24,6 +25,15 @@ type Location = Pick<Config, "directory" | "indexDir">;
 
 export function ensureIndexDir(config: Location): void {
   mkdirSync(config.indexDir, { recursive: true, mode: 0o700 });
+}
+
+export function repoHash(directory: string): string {
+  return createHash("sha256").update(directory).digest("hex").slice(0, 32);
+}
+
+/** One index file per repo, named by hash of the absolute path (doesn't leak the path in the filename). */
+export function indexPathFor(config: Location): string {
+  return join(config.indexDir, `${repoHash(config.directory)}.json`);
 }
 
 /** Path of a file of this repo in the index directory: `<repo hash><suffix>`. */

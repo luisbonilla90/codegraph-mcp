@@ -66,7 +66,7 @@ const MAY_IMPORT: Record<Layer, Layer[]> = {
 };
 
 // Known violations. This list may only shrink: never add an entry to make a change pass.
-const BASELINE: string[] = ["cli.ts -> stores.ts"];
+const BASELINE: string[] = [];
 
 // The src files that import each external package.
 const PACKAGES: Record<string, string[]> = {

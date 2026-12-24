@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { USAGE, expandHome, indexPathFor, parseCli, repoHash, resolveConfig, resolveStore } from "../src/config.ts";
+import { indexPathFor, repoHash } from "../src/access/index-access.ts";
+import { USAGE, expandHome, parseCli, resolveConfig, resolveStore } from "../src/config.ts";
 import { UsageError } from "../src/contracts/errors.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
@@ -92,10 +93,10 @@ describe("parseCli", () => {
     assert.deepEqual([cli.mode, cli.mode === "index-only" && cli.output], ["index-only", "/home/tester/out.json"]);
   });
 
-  test("index-only without output writes to the server's index path", () => {
+  test("index-only without output leaves it to the indexer", () => {
     const cli = parseCli(["--index-only", "/repo"], { CODEGRAPH_HOME: "/cg" }, HOME);
     assert.equal(cli.mode, "index-only");
-    assert.equal(cli.mode === "index-only" && cli.output, indexPathFor(cli.config));
+    assert.equal("output" in cli, false);
   });
 
   for (const argv of [[], ["a", "b"], ["--index-only"], ["--index-only", "a", "b", "c"], ["--help"]]) {

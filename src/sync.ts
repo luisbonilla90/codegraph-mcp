@@ -3,11 +3,12 @@ import {
   STATE_VERSION,
   ensureIndexDir,
   indexExists,
+  indexPathFor,
   readState,
   withIndexLock,
   writeState,
 } from "./access/index-access.ts";
-import { type Config, type StoreConfig, indexPathFor } from "./config.ts";
+import type { Config, StoreConfig } from "./config.ts";
 import type { IndexStats } from "./contracts/graph.ts";
 import type { GraphStore } from "./contracts/store.ts";
 import { gitHead, readHistory } from "./git.ts";
