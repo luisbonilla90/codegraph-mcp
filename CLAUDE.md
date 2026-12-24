@@ -19,14 +19,14 @@ node dist/index.js --sync <repo>               # re-index + reload the graph sto
 
 `src/` holds only layer folders (IDesign):
 
-- `clients/`: index (entry point) · cli · server (MCP tools)
-- `managers/`: codegraph-manager (use cases: startup check, indexing, shutdown, and queries: freshness, then the engine) · sync (freshness, when to re-index and reload) · indexer (build and write the work-tree index: the one path for sync and `--index-only`; directory check, summary) · base-index (cached index of the base commit) · diff-tool (`diff_vs_base`)
+- `clients/`: index (entry point) · cli · cli-args (usage text and argument parsing) · server (MCP tools) · index-summary (text of the `index` tool)
+- `managers/`: codegraph-manager (use cases: startup check, indexing, shutdown, and queries: freshness, then the engine) · sync (freshness, when to re-index and reload) · indexer (build and write the work-tree index: the one path for sync and `--index-only`; directory check) · base-index (cached index of the base commit) · diff-tool (`diff_vs_base`)
 - `engines/indexing/`: ts-indexer (builtin indexer) · ts-indexer/commit-fs (TypeScript file-system view of a commit) · py-indexer · ts-indexer/fingerprint and py-indexer/fingerprint (entity signature/body hashes) · index-common
 - `engines/analysis/`: queries (domain logic over the port, no Cypher) · graph (pure queries over the JSON index); `engines/diff` (graph diff)
 - `access/graph-store/`: ladybug (store adapter) · stores (backend selection) · projection (backend-agnostic nodes/rels) · query-guard
 - `access/repository/`: walk (file discovery) · git (history) · base (base ref, merge-base) · repository-access (a commit's files and bytes from git objects, work-tree dirtiness)
 - `access/index-access`: the index directory (repo hash and index path, names, modes, locks, state, reads/writes, index loading, base-index cache and its cleanup)
-- `utilities/`: config (CLI/env, store selection) · logger (JSON Lines logs) · compare · fsutil
+- `utilities/`: config (env, paths, store selection) · logger (JSON Lines logs) · compare · fsutil
 - `contracts/`: shared types, errors and the GraphReader/GraphWriter store port; imports nothing
 
 ## Rules

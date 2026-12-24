@@ -30,6 +30,21 @@ Start here: [what it is and how it works](https://github.com/luisbonilla90/codeg
   working tree changes (stat + HEAD check before each query, lock file across processes). The JSON index stays
   the source of truth.
 
+## Architecture
+
+`src/` holds only layer folders (IDesign). Each may import its own component and the layers listed:
+
+| Folder       | What it holds                                              | May import                                |
+| ------------ | ---------------------------------------------------------- | ----------------------------------------- |
+| `clients/`   | entry point, CLI, MCP server                               | managers, utilities, contracts            |
+| `managers/`  | use cases: indexing, queries, `diff_vs_base`               | engines, access, utilities, contracts     |
+| `engines/`   | indexing, analysis, diff (they never import each other)    | access, utilities, contracts              |
+| `access/`    | graph store, index directory, repository (same rule)       | utilities, contracts                      |
+| `utilities/` | config, logger, helpers                                    | utilities, contracts                      |
+| `contracts/` | shared types, errors, the graph store port                 | contracts                                 |
+
+`test/architecture.test.ts` enforces these rules and lists the layer and component of every source file.
+
 ## Tools
 
 - **index**
@@ -187,7 +202,8 @@ Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself s
 | --------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test/architecture.test.ts` | static                   | layer dependencies, external package users, the public tool contract                                                                         |
 | `test/errors.test.ts`       | unit                     | domain errors: `instanceof`, `name`, message, `BaseError` code                                                                               |
-| `test/config.test.ts`       | unit                     | CLI parsing, env vars, defaults, index file naming (compatible with existing indexes)                                                        |
+| `test/cli-args.test.ts`     | unit                     | CLI argument parsing and usage text                                                                                                          |
+| `test/config.test.ts`       | unit                     | env vars, defaults, index file naming (compatible with existing indexes)                                                                     |
 | `test/graph.test.ts`        | unit                     | query results, sort order, not-found errors, order-independence (50 permutations)                                                            |
 | `test/indexer.test.ts`      | integration (fs)         | index writing, atomicity, permissions, failures, concurrency                                                                                 |
 | `test/index-files.test.ts`  | integration (fs, git)    | index directory on disk: file names, modes, locks, state, base-index cache and cleanup                                                       |

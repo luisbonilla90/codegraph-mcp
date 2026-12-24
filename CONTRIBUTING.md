@@ -18,6 +18,7 @@ Rules that every change must keep (details in `CLAUDE.md`):
 - never store or return source code;
 - no network, never execute repository code;
 - domain code never writes Cypher (add a `GraphReader` method and implement it in the adapter);
-- index output stays deterministic (use `byCodeUnit` from `src/utilities/compare.ts` for sorting).
+- index output stays deterministic (use `byCodeUnit` from `src/utilities/compare.ts` for sorting);
+- a new source file goes in its layer folder under `src/` and needs an entry in `test/architecture.test.ts`.
 
 Commit messages follow Conventional Commits (`fix(queries): ...`).
