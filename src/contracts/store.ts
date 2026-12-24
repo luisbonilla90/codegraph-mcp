@@ -38,6 +38,19 @@ export type EntityRow = {
 /** An entity one hop away, with the relationship type that reached it. */
 export type Neighbor = EntityRow & { via: string };
 
+/** A MAY_CALL edge: `id` may call `targetId` (inferred by method name). `line` is its first call site. */
+export type PossibleCaller = {
+  id: string;
+  file: string;
+  qname: string;
+  isTest: boolean;
+  line: number;
+  targetId: string;
+  targetFile: string;
+  targetQname: string;
+  candidates: number;
+};
+
 export type ReadOptions = { timeoutMs?: number; maxRows?: number };
 
 /** Dependents ("in": who uses t) or dependencies ("out": what t uses). */
@@ -65,6 +78,8 @@ export interface GraphReader {
    * `maxRows` (callers treat a full page as truncated).
    */
   neighbors(repo: string, ids: string[], direction: Direction, maxRows: number): Promise<Neighbor[]>;
+  /** Callers with a MAY_CALL edge into any of `ids`, ordered by file, line, caller, target; at most `maxRows`. */
+  possibleCallers(repo: string, ids: string[], maxRows: number): Promise<PossibleCaller[]>;
   /** Files importing any of `files` (one hop), with their test flags. */
   importersOf(
     repo: string,

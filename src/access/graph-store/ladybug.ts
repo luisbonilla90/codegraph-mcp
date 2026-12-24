@@ -8,6 +8,7 @@ import {
   type EntityRow,
   type GraphStore,
   type Neighbor,
+  type PossibleCaller,
   type Projection,
   type ReadOptions,
   type Row,
@@ -31,7 +32,7 @@ import { assertSafeReadQuery } from "./query-guard.ts";
 //               fanOut, exported, isTest, sha, external, commits, churn, authors, lastChange, extra})
 //   (:CodeRepo {id, path, head, generator, loadedAt, stats})
 //   one REL table per type (CONTAINS also from CodeRepo); columns count, line, jsx, `new`,
-//   usage, dynamic, typeOnly, extra. `extra` holds any other scalar property as JSON.
+//   usage, dynamic, typeOnly, candidates, extra. `extra` holds any other scalar property as JSON.
 
 export type ColumnType = "STRING" | "INT64" | "BOOLEAN" | "STRING[]";
 
@@ -69,6 +70,7 @@ const REL_COLUMNS: [string, string, ColumnType][] = [
   ["usage", "usage", "STRING"],
   ["dynamic", "dynamic", "BOOLEAN"],
   ["typeOnly", "typeOnly", "BOOLEAN"],
+  ["candidates", "candidates", "INT64"],
 ];
 
 const MB = 1024 * 1024;
@@ -331,6 +333,20 @@ export class LadybugStore implements GraphStore {
       .map((r) => entity(r) as Neighbor)
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.via < b.via ? -1 : a.via > b.via ? 1 : 0))
       .slice(0, maxRows);
+  }
+
+  async possibleCallers(repo: string, ids: string[], maxRows: number): Promise<PossibleCaller[]> {
+    const rows = await this.read(
+      repo,
+      `MATCH (n:CodeNode)-[r:MAY_CALL]->(t:CodeNode) WHERE t.id IN $ids AND n.repo = $repo
+       RETURN n.id AS id, n.file AS file, coalesce(n.qname, n.name) AS qname, coalesce(n.isTest, false) AS isTest,
+              r.line AS line, t.id AS targetId, t.file AS targetFile, coalesce(t.qname, t.name) AS targetQname,
+              r.candidates AS candidates
+       ORDER BY file, line, qname, id, targetFile, targetQname, targetId`,
+      { ids },
+      maxRows,
+    );
+    return rows as PossibleCaller[];
   }
 
   async importersOf(

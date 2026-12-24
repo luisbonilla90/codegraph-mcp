@@ -122,7 +122,7 @@ describe("buildIndex: discovery and structure", () => {
       "test/use.test.ts",
     ]);
     assert.deepEqual(g.stats.skipped, [{ rel: "src/types.d.ts", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/6");
+    assert.equal(g.generator, "codegraph-builtin/7");
     assert.equal(g.repo, "fixture");
   });
 
@@ -376,6 +376,105 @@ describe("buildIndex: less common constructs", () => {
     assert.equal(exported("chained.js", "z"), true);
     // Only top-level assignments count.
     assert.equal(exported("nested.js", "n"), undefined);
+  });
+});
+
+describe("buildIndex: MayCall for calls on untyped receivers", () => {
+  const SERVICE = ["export class Gate {", "  acquire() { return 1; }", "  find() { return 2; }", "}", ""].join("\n");
+  const mayCalls = (g: BuiltinGraph) => {
+    const { label } = helpers(g);
+    return g.links
+      .filter((l) => l.type === "MayCall")
+      .map((l) => ({ from: label(l.source_id), to: label(l.target_id), ...(l.data as object) }))
+      .sort((a, b) => `${a.from} ${a.to}`.localeCompare(`${b.from} ${b.to}`));
+  };
+  const members = (n: number) => Array.from({ length: n }, (_, i) => `export class C${i} { launch() {} }\n`).join("");
+  const caller = "export function run(x) { x.launch(); }\n";
+
+  test("an injected parameter links every candidate, keeping the first line and the count", (t) => {
+    const { g } = index(t, {
+      "src/gate.ts": SERVICE,
+      "src/use.js": "export function run(gate) {\n  gate.acquire();\n  gate?.acquire();\n}\n",
+    });
+    assert.deepEqual(mayCalls(g), [
+      { from: "src/use.js:run", to: "src/gate.ts:Gate.acquire", count: 2, line: 1, candidates: 1 },
+    ]);
+    assert.equal(g.stats.links.MayCall, 1);
+    assert.equal(g.stats.unresolvedCalls, 2, "still counted as unresolved");
+    const { entity } = helpers(g);
+    assert.equal(entity("src/gate.ts", "Gate.acquire")?.data?.fanIn, 0);
+    assert.equal(entity("src/use.js", "run")?.data?.fanOut, 0);
+  });
+
+  test("an interface-typed receiver, object-literal methods and class function properties", (t) => {
+    const { g } = index(t, {
+      "src/impl.ts": [
+        "export const reader = { lookup() { return 1; }, locate: () => 2 };",
+        "export class Disk { probe = () => 3; }",
+        "",
+      ].join("\n"),
+      "src/use.ts": [
+        "interface Reader { lookup(): number; locate(): number; probe(): number }",
+        "export function run(r: Reader) { r.lookup(); r.locate(); r.probe(); }",
+        "",
+      ].join("\n"),
+    });
+    assert.deepEqual(
+      mayCalls(g).map((l) => l.to),
+      ["src/impl.ts:Disk.probe", "src/impl.ts:reader.locate", "src/impl.ts:reader.lookup"],
+    );
+  });
+
+  test("no link for a standard name, `new`, a computed access or a plain call", (t) => {
+    const { g } = index(t, {
+      "src/gate.ts": SERVICE,
+      "src/use.js": 'export function run(x, f) { x.find(); new x.acquire(); x["acquire"](); f(); }\n',
+    });
+    assert.deepEqual(mayCalls(g), []);
+    assert.equal(g.stats.unresolvedCalls, 3, "the computed access is not counted at all");
+  });
+
+  test("8 candidates are linked, 9 are not", (t) => {
+    const eight = index(t, { "src/c.ts": members(8), "src/use.js": caller }).g;
+    assert.equal(mayCalls(eight).length, 8);
+    assert.ok(mayCalls(eight).every((l) => "candidates" in l && l.candidates === 8));
+    assert.deepEqual(mayCalls(index(t, { "src/c.ts": members(9), "src/use.js": caller }).g), []);
+  });
+
+  test("members declared in test files are not candidates, but test callers are linked", (t) => {
+    const { g } = index(t, {
+      "test/fake.ts": "export class Fake { launch() {} }\n",
+      "src/use.js": caller,
+    });
+    assert.deepEqual(mayCalls(g), []);
+    const fromTest = index(t, { "src/c.ts": members(1), "test/a.test.js": "export function go(x) { x.launch(); }\n" });
+    assert.deepEqual(
+      mayCalls(fromTest.g).map((l) => l.from),
+      ["test/a.test.js:go"],
+    );
+  });
+
+  test("a resolved call is only a Call; external receivers get nothing", (t) => {
+    const { g } = index(t, {
+      "src/gate.ts": SERVICE,
+      "src/use.ts": [
+        'import { Gate } from "./gate";',
+        'import pkg from "pkg";',
+        "export function run(x) { new Gate().acquire(); x.acquire(); pkg.acquire(); pkg.a.acquire(); }",
+        "",
+      ].join("\n"),
+    });
+    assert.deepEqual(mayCalls(g), [], "the Call between the same pair wins");
+    assert.ok(helpers(g).links("Call").includes("src/use.ts:run -> src/gate.ts:Gate.acquire"));
+    assert.equal(g.stats.externalCalls, 2);
+  });
+
+  test("the output does not depend on the order of the input files", (t) => {
+    const { repo } = index(t, { "src/c.ts": members(2), "src/d.ts": members(2), "src/use.js": caller });
+    const input = walkSources(repo);
+    const strip = (g: BuiltinGraph) => JSON.stringify([g.links, g.stats.links]);
+    const reversed = { ...input, files: [...input.files].reverse() };
+    assert.equal(strip(buildIndexFrom(repo, "fixture", input)), strip(buildIndexFrom(repo, "fixture", reversed)));
   });
 });
 

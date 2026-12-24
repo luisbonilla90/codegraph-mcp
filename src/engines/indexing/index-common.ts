@@ -43,7 +43,7 @@ export function newStats(skipped: Skipped[]): IndexStats {
   return {
     files: 0,
     entities: 0,
-    links: { Call: 0, Reference: 0, Inheritance: 0, Implementation: 0, Override: 0, Import: 0 },
+    links: { Call: 0, Reference: 0, Inheritance: 0, Implementation: 0, Override: 0, Import: 0, MayCall: 0 },
     unresolvedCalls: 0,
     externalCalls: 0,
     unresolvedImports: 0,
@@ -198,12 +198,15 @@ export class GraphBuilder {
     this.linkMap.set(key, { source_id: source, target_id: target, type, data: { count: 1, ...data } });
   }
 
-  /** Drops redundant references, sorts links, fills link stats and fan-in/out, and returns the graph. */
+  /** Drops redundant references and inferred calls, sorts links, fills link stats and fan-in/out, and returns the graph. */
   finish(generator: string): BuiltinGraph {
     const { linkMap, stats } = this;
-    // References that duplicate a call between the same pair add nothing.
+    // References and inferred calls that duplicate a call between the same pair add nothing.
     for (const [key, link] of linkMap) {
-      if (link.type === "Reference" && linkMap.has(linkKey("Call", link.source_id, link.target_id))) {
+      if (
+        (link.type === "Reference" || link.type === "MayCall") &&
+        linkMap.has(linkKey("Call", link.source_id, link.target_id))
+      ) {
         linkMap.delete(key);
       }
     }

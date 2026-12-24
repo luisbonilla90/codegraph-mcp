@@ -55,6 +55,19 @@ describe("diffGraphs", () => {
     assert.equal(d.truncated, false);
   });
 
+  test("MayCall links are ignored: they are inferred by name", () => {
+    const files = { "a.ts": "1", "b.ts": "2" };
+    const entities = [
+      { id: "f", file: "a.ts", qname: "f" },
+      { id: "g", file: "b.ts", qname: "g" },
+    ];
+    const head = graph(files, entities, [["MayCall", "f", "g"]]);
+    assert.deepEqual(
+      diffGraphs(graph(files, entities), head),
+      diffGraphs(graph(files, entities), graph(files, entities)),
+    );
+  });
+
   test("ids and moved lines are noise: homonyms match by order of start line", () => {
     const base = graph({ "a.ts": "1" }, [
       { id: "id1", file: "a.ts", qname: "dup", start: 10 },

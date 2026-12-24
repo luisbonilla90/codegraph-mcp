@@ -158,6 +158,65 @@ export function storeContract(b: Backend): void {
       await ensureFresh(config);
     });
 
+    test("MAY_CALL: possible callers in the store, impact, estimate_change and the tools", async () => {
+      const files = {
+        "src/core/gate.ts": "export class Gate { acquire() { return 1; } }\n",
+        "src/api/job.js": "export function job(gate) {\n  gate.acquire();\n}\n",
+        "test/job.test.js": "export function check(gate) { gate.acquire(); }\n",
+      };
+      writeFiles(config.directory, files);
+      resetFreshness();
+      await ensureFresh(config);
+      const [acquire] = await g.entitiesNamed(repoId, "src/core/gate.ts", "Gate.acquire");
+      const rows = await g.possibleCallers(repoId, [acquire.id], 10);
+      assert.deepEqual(
+        rows.map(({ id: _id, ...r }) => r),
+        [
+          ["src/api/job.js", "job", false, 1],
+          ["test/job.test.js", "check", true, 0],
+        ].map(([file, qname, isTest, line]) => ({
+          file,
+          qname,
+          isTest,
+          line,
+          targetId: acquire.id,
+          targetFile: "src/core/gate.ts",
+          targetQname: "Gate.acquire",
+          candidates: 1,
+        })),
+      );
+      assert.equal((await g.possibleCallers(repoId, [acquire.id], 1)).length, 1);
+      assert.deepEqual(await g.possibleCallers(repoId, [], 10), []);
+      assert.deepEqual(await g.neighbors(repoId, [acquire.id], "in", 10), [], "traversals ignore MAY_CALL");
+      const target = { path: "src/core/gate.ts", name: "Gate.acquire" };
+      const r = JSON.parse((await callTool(config, "impact", target)).content[0].text);
+      assert.equal(r.summary.transitiveDependents, 0);
+      assert.deepEqual(r.tests, []);
+      assert.deepEqual(r.possibleCallers.items[0], {
+        file: "src/api/job.js",
+        qname: "job",
+        line: 1,
+        calls: ["Gate.acquire"],
+        candidates: 1,
+      });
+      const e = await callTool(config, "estimate_change", { targets: [target] });
+      assert.equal(JSON.parse(e.content[0].text).signals.possibleCallers, 2);
+      const q =
+        "MATCH (:CodeNode)-[r:MAY_CALL]->(n:CodeNode) WHERE n.repo = $repo RETURN r.count AS c, r.candidates AS n";
+      assert.deepEqual(await cypherRead(g, repoId, q), [
+        { c: 1, n: 1 },
+        { c: 1, n: 1 },
+      ]);
+      const rel = await callTool(config, "list_entity_relationships", { path: "src/core/gate.ts", name: "acquire" });
+      assert.deepEqual(
+        JSON.parse(rel.content[0].text).map((x: { type: string }) => x.type),
+        ["MayCall", "MayCall"],
+      );
+      for (const f of Object.keys(files)) rmSync(join(config.directory, f));
+      resetFreshness();
+      await ensureFresh(config);
+    });
+
     test("dependencies list callees, imported files and packages", async () => {
       const r = await dependencies(g, repoId, [{ path: "src/api/handler.ts", name: "handle" }], 3);
       const reached = r.byFile.flatMap((x) => x.entities.map((e) => `${x.file}:${e}`));

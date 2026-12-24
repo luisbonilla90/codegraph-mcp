@@ -45,6 +45,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
       "engines/indexing/ts-indexer/fingerprint.ts",
       "engines/indexing/ts-indexer/metrics.ts",
       "engines/indexing/ts-indexer/program.ts",
+      "engines/indexing/ts-indexer/standard-names.ts",
       "engines/indexing/py-indexer.ts",
       "engines/indexing/py-indexer/calls.ts",
       "engines/indexing/py-indexer/fingerprint.ts",

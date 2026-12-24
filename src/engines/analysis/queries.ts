@@ -1,5 +1,5 @@
 import { QueryError } from "../../contracts/errors.ts";
-import type { EntityRow, GraphReader, RawQueryPort, Row } from "../../contracts/store.ts";
+import type { EntityRow, GraphReader, PossibleCaller, RawQueryPort, Row } from "../../contracts/store.ts";
 import { byCodeUnit } from "../../utilities/compare.ts";
 
 // Domain queries behind the MCP tools, written against the GraphReader port (no query
@@ -167,6 +167,75 @@ function groupByFile(rows: Reached[]): { file: string; entities: string[]; minDi
   return [...m.values()].sort((a, b) => a.minDistance - b.minDistance || a.file.localeCompare(b.file));
 }
 
+export type PossibleCallerItem = {
+  file: string;
+  qname: string;
+  line: number;
+  /** Distinct qualified names of the methods the call may reach, sorted. */
+  calls: string[];
+  candidates: number;
+  isTest?: boolean;
+};
+
+export type PossibleCallers = { total: number; truncated: boolean; items: PossibleCallerItem[] };
+
+type CallSite = { row: PossibleCaller; calls: Set<string>; reachesTarget: boolean };
+
+/** One entry per caller, line and candidate count: the candidates of a call are not separate callers. */
+function callSites(rows: PossibleCaller[], targets: Set<string>): CallSite[] {
+  const sites = new Map<string, CallSite>();
+  for (const row of rows) {
+    const key = `${row.id}\0${row.line}\0${row.candidates}`;
+    const site = sites.get(key) ?? { row, calls: new Set<string>(), reachesTarget: false };
+    site.calls.add(row.targetQname);
+    site.reachesTarget ||= targets.has(row.targetId);
+    sites.set(key, site);
+  }
+  return [...sites.values()];
+}
+
+/** Calls reaching a target first, then production before test code, then by position. */
+function bySite(a: CallSite, b: CallSite): number {
+  return (
+    Number(b.reachesTarget) - Number(a.reachesTarget) ||
+    Number(a.row.isTest) - Number(b.row.isTest) ||
+    byCodeUnit(a.row.file, b.row.file) ||
+    a.row.line - b.row.line ||
+    byCodeUnit(a.row.qname, b.row.qname) ||
+    a.row.candidates - b.row.candidates
+  );
+}
+
+function callerItem({ row, calls }: CallSite): PossibleCallerItem {
+  return {
+    file: row.file,
+    qname: row.qname,
+    line: row.line,
+    calls: [...calls].sort(byCodeUnit),
+    candidates: row.candidates,
+    ...(row.isTest ? { isTest: true } : {}),
+  };
+}
+
+/**
+ * Callers inferred by method name (MAY_CALL) of the targets and their dependents, leaving out those
+ * already among them.
+ */
+async function possibleCallers(
+  g: GraphReader,
+  repo: string,
+  seeds: string[],
+  reached: Reached[],
+): Promise<PossibleCallers> {
+  const known = new Set([...seeds, ...reached.map((r) => r.id)]);
+  const page = MAX_VISITED * 2;
+  const rows = await g.possibleCallers(repo, [...known], page);
+  const unknown = rows.filter((r) => !known.has(r.id));
+  const found = callSites(unknown, new Set(seeds)).sort(bySite);
+  const items = found.slice(0, LIST_CAP).map(callerItem);
+  return { total: found.length, truncated: found.length > LIST_CAP || rows.length >= page, items };
+}
+
 export type ImpactResult = {
   targets: EntityRow[];
   summary: {
@@ -182,6 +251,7 @@ export type ImpactResult = {
   byFile: { file: string; entities: string[]; minDistance: number }[];
   importerFiles: string[];
   tests: string[];
+  possibleCallers: PossibleCallers;
 };
 
 /** Who depends on the targets: callers/referrers/subclasses (transitive) plus files importing them. */
@@ -225,6 +295,7 @@ export async function impact(g: GraphReader, repo: string, targets: Target[], de
     byFile: byFile.slice(0, LIST_CAP),
     importerFiles: importOnly.slice(0, LIST_CAP),
     tests: [...tests].sort(byCodeUnit).slice(0, LIST_CAP),
+    possibleCallers: await possibleCallers(g, repo, seeds, reached),
   };
 }
 
@@ -284,6 +355,8 @@ export type EstimateResult = {
     commits180d: number;
     churn180d: number;
     hiddenCoupling: { file: string; coChanges: number }[];
+    /** Callers inferred by method name; not part of the score. */
+    possibleCallers: number;
     truncated: boolean;
   };
   testsToRun: string[];
@@ -381,6 +454,7 @@ export async function estimateChange(
       commits180d: commits,
       churn180d: churn,
       hiddenCoupling,
+      possibleCallers: imp.possibleCallers.total,
       truncated: imp.summary.truncated,
     },
     testsToRun: imp.tests,

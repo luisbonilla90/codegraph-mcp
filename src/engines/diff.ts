@@ -162,6 +162,7 @@ function indexGraph(g: Graph, against?: Groups): Side & { groups: Groups } {
     const tgt = byId.get(l.target_id);
     if (!src || !tgt) continue;
     const type = l.type ?? "";
+    if (type === "MayCall") continue; // inferred by name: a new homonym would show up as a side effect
     edges.set(`${type}\0${src.key}\0${tgt.key}`, { type, src, tgt });
   }
   return { all, shas, edges, groups };
