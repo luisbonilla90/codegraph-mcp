@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { closeStores, openStore } from "../src/access/graph-store/stores.ts";
 import { indexPathFor } from "../src/access/index-access.ts";
-import type { Config } from "../src/config.ts";
-import { SERVER_NAME, SERVER_VERSION, callTool, createServer } from "../src/server.ts";
-import { closeStores, openStore } from "../src/stores.ts";
-import { resetFreshness } from "../src/sync.ts";
+import { SERVER_NAME, SERVER_VERSION, callTool, createServer } from "../src/clients/server.ts";
+import { resetFreshness } from "../src/managers/sync.ts";
+import type { Config } from "../src/utilities/config.ts";
 import { configFor, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];

@@ -11,7 +11,7 @@ import {
   looksMinified,
   looksMinifiedBuffer,
   walkSources,
-} from "../src/walk.ts";
+} from "../src/access/repository/walk.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 const FILES: Record<string, string> = {

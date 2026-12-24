@@ -105,7 +105,7 @@ Nodo `Import` + link `ImportSource` al archivo destino:
 
 ## 9. Formato de salida (compatibilidad)
 
-- JSON `{path, nodes, links}`, compatible con `src/index.ts`, así las tools funcionan sin cambios.
+- JSON `{path, nodes, links}`, compatible con `src/clients/index.ts`, así las tools funcionan sin cambios.
 - Campos de nodo: `id`, `name`, `type`, `file_id`, `parent_id`, `path` (Folder/File), `data.children`, `data.start`/`data.end`.
 - Links: `source_id`, `target_id`, `type`, `data`.
 - Sin `data.content`, para que el índice no guarde código fuente.

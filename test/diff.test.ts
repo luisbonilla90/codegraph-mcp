@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import type { Graph, GraphLink, GraphNode } from "../src/contracts/graph.ts";
-import { diffGraphs } from "../src/diff.ts";
-import { buildIndex } from "../src/ts-indexer.ts";
+import { diffGraphs } from "../src/engines/diff.ts";
+import { buildIndex } from "../src/engines/indexing/ts-indexer.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 type Ent = { id: string; file: string; qname: string; start?: number; kind?: string };

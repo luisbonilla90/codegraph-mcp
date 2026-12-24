@@ -15,7 +15,7 @@ import {
   readHistory,
   runGit,
   runGitSync,
-} from "../src/git.ts";
+} from "../src/access/repository/git.ts";
 import { gitRepo, gitShim, tempDir, writeFiles } from "./helpers.ts";
 
 describe("git history parsing", () => {

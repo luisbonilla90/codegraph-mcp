@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { indexPathFor } from "../src/access/index-access.ts";
-import { resolveConfig } from "../src/config.ts";
+import { resolveConfig } from "../src/utilities/config.ts";
 import { ROOT, envFor, fileMode, gitRepo, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 
 const run = promisify(execFile);

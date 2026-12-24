@@ -1,14 +1,22 @@
+import { closeStores, openStore } from "../access/graph-store/stores.ts";
 import { indexPathFor, loadGraph } from "../access/index-access.ts";
-import type { Config } from "../config.ts";
 import type { Graph } from "../contracts/graph.ts";
 import type { GraphStore } from "../contracts/store.ts";
-import { diffVsBase } from "../diff-tool.ts";
-import { listEntityRelationships, listFileEntities } from "../graph.ts";
-import { assertDirectory, runIndexer } from "../indexer.ts";
-import { type Logger, NOOP_LOGGER } from "../logger.ts";
-import { type Target, cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "../queries.ts";
-import { closeStores, openStore } from "../stores.ts";
-import { type ServerDeps, ensureFresh, syncDeps } from "../sync.ts";
+import { listEntityRelationships, listFileEntities } from "../engines/analysis/graph.ts";
+import {
+  type Target,
+  cypherRead,
+  dependencies,
+  estimateChange,
+  findEntity,
+  impact,
+  testsFor,
+} from "../engines/analysis/queries.ts";
+import type { Config } from "../utilities/config.ts";
+import { type Logger, NOOP_LOGGER } from "../utilities/logger.ts";
+import { diffVsBase } from "./diff-tool.ts";
+import { assertDirectory, runIndexer } from "./indexer.ts";
+import { type ServerDeps, ensureFresh, syncDeps } from "./sync.ts";
 
 /** Server dependencies whose stores log through `logger`. */
 export function serverDeps(logger: Logger): ServerDeps {

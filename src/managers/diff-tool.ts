@@ -1,0 +1,109 @@
+import { indexPathFor, loadGraph } from "../access/index-access.ts";
+import { resolveBase } from "../access/repository/base.ts";
+import { workTreeDirty } from "../access/repository/repository-access.ts";
+import { impact } from "../engines/analysis/queries.ts";
+import { type GraphDiff, diffGraphs } from "../engines/diff.ts";
+import { byCodeUnit } from "../utilities/compare.ts";
+import type { Config } from "../utilities/config.ts";
+import { logEvent } from "../utilities/logger.ts";
+import { ensureBaseIndex } from "./base-index.ts";
+import { type ServerDeps, ensureFresh, syncDeps } from "./sync.ts";
+
+// diff_vs_base: compares the work tree's graph with the graph of the merge-base commit (built
+// from git objects only) and reports what the change touches. No source code is ever returned.
+
+// Code-unit order; callers compare distinct strings only.
+const cmp = (a: string, b: string): number => (a < b ? -1 : 1);
+const MAX_TEST_TARGETS = 50;
+
+export type DiffVsBaseResult = {
+  base: { ref: string; source: string; refSha: string; sha: string };
+  head: { sha: string; dirty: boolean };
+  files: GraphDiff["files"];
+  entities: GraphDiff["entities"];
+  edges: GraphDiff["edges"];
+  brokenDependents: GraphDiff["brokenDependents"];
+  testsToRun?: string[];
+  totals: GraphDiff["totals"];
+  truncated: boolean;
+  notes: string[];
+};
+
+export async function diffVsBase(
+  config: Config,
+  args: { base?: string; maxItems?: number },
+  deps: ServerDeps,
+): Promise<DiffVsBaseResult> {
+  const t0 = Date.now();
+  const base = await resolveBase(config.directory, { base: args.base, envBase: config.baseBranch });
+  await ensureFresh(config, { recheck: true }, syncDeps(deps));
+  const head = loadGraph(indexPathFor(config));
+  const built = await ensureBaseIndex(config, base.sha, deps.logger);
+  const diff = diffGraphs(built.graph, head, { maxItems: args.maxItems });
+  const dirty = workTreeDirty(config, base.head);
+
+  const notes: string[] = [];
+  if (base.sha === base.head) {
+    notes.push(
+      `HEAD is the merge-base with '${base.ref}' (you are on the base branch or it has not diverged): the diff shows only uncommitted work.`,
+    );
+  }
+  let testsToRun: string[] | undefined;
+  let testsCapped = false;
+  if (config.store) {
+    const changed = [...diff.changedFiles.added, ...diff.changedFiles.modified].sort(byCodeUnit);
+    const targetsCapped = changed.length > MAX_TEST_TARGETS;
+    testsCapped = targetsCapped;
+    if (targetsCapped) {
+      notes.push(
+        `testsToRun is computed from the first ${MAX_TEST_TARGETS} of ${changed.length} added or modified files (sorted by path), so it may miss tests (added or modified test files are always included).`,
+      );
+    }
+    // Changed test files are targets themselves (impact never counts a target's own file) and certain:
+    // always included, even when the targets are capped.
+    const testFiles = new Set<string>();
+    for (const n of head.nodes)
+      if (n.type === "File" && (n.data?.testEntry ?? n.data?.isTest) === true) testFiles.add(n.name as string);
+    const changedTests = changed.filter((p) => testFiles.has(p));
+    const targets = changed.slice(0, MAX_TEST_TARGETS).map((path) => ({ path }));
+    if (targets.length > 0) {
+      const r = await impact(await deps.store(config.store), config.repoId, targets, 4);
+      testsToRun = [...new Set([...changedTests, ...r.tests])].sort(cmp);
+      testsCapped = testsCapped || r.summary.truncated;
+    } else {
+      testsToRun = [];
+    }
+    notes.push("testsToRun lists whole test files reaching the changed files; it over-reports.");
+  } else {
+    notes.push("Graph store disabled (CODEGRAPH_BACKEND=none): testsToRun is not available.");
+  }
+  if (diff.brokenDependents.total > 0) {
+    notes.push(
+      "brokenDependents over-reports: an entity moved to another file still counts as removed; only dependents in files unchanged by the branch are listed.",
+    );
+  }
+  if (diff.truncated || testsCapped) {
+    notes.push("Some lists are capped (see total/truncated); raise maxItems for more.");
+  }
+
+  logEvent(deps.logger, "info", "diff", {
+    baseCached: built.cached,
+    baseMs: built.ms,
+    dirty,
+    onBase: base.sha === base.head,
+    truncated: diff.truncated || testsCapped,
+    ms: Date.now() - t0,
+  });
+  return {
+    base: { ref: base.ref, source: base.source, refSha: base.refSha, sha: base.sha },
+    head: { sha: base.head, dirty },
+    files: diff.files,
+    entities: diff.entities,
+    edges: diff.edges,
+    brokenDependents: diff.brokenDependents,
+    ...(testsToRun ? { testsToRun } : {}),
+    totals: diff.totals,
+    truncated: diff.truncated || testsCapped,
+    notes,
+  };
+}

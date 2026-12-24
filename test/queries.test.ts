@@ -2,9 +2,9 @@
 // traversal caps, without any database. Plus the cypher_read guard.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { storeKey } from "../src/access/graph-store/stores.ts";
 import type { Direction, EntityRow, GraphReader, Neighbor, RawQueryPort, Row } from "../src/contracts/store.ts";
-import { MAX_VISITED, cypherRead, estimateChange, findEntity, impact } from "../src/queries.ts";
-import { storeKey } from "../src/stores.ts";
+import { MAX_VISITED, cypherRead, estimateChange, findEntity, impact } from "../src/engines/analysis/queries.ts";
 
 /** Reader answering from a script: dependents of the target, importers, history, coupling. */
 class ScriptedReader implements GraphReader, RawQueryPort {

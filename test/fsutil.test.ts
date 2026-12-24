@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { withLock } from "../src/fsutil.ts";
+import { withLock } from "../src/utilities/fsutil.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 describe("withLock", () => {

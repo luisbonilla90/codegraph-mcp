@@ -7,8 +7,8 @@ import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import ts from "typescript";
-import { resolveConfig } from "../src/config.ts";
-import { createServer } from "../src/server.ts";
+import { createServer } from "../src/clients/server.ts";
+import { resolveConfig } from "../src/utilities/config.ts";
 import { ROOT, readJson, tempDir } from "./helpers.ts";
 
 type Layer = "clients" | "manager" | "engines" | "access" | "utilities" | "contracts";
@@ -17,38 +17,54 @@ type Unit = { layer: Layer; component: string };
 // IDesign (Löwy) layers: layer -> component -> src-relative files.
 const LAYERS: Record<Layer, Record<string, string[]>> = {
   clients: {
-    clients: ["index.ts", "cli.ts", "server.ts"],
+    clients: ["clients/index.ts", "clients/cli.ts", "clients/server.ts"],
   },
   manager: {
-    manager: ["managers/codegraph-manager.ts", "sync.ts", "diff-tool.ts", "indexer.ts", "base-index.ts"],
+    manager: [
+      "managers/codegraph-manager.ts",
+      "managers/sync.ts",
+      "managers/diff-tool.ts",
+      "managers/indexer.ts",
+      "managers/base-index.ts",
+    ],
   },
   engines: {
     indexing: [
-      "ts-indexer.ts",
-      "ts-indexer/commit-fs.ts",
-      "ts-indexer/context.ts",
-      "ts-indexer/discover.ts",
-      "ts-indexer/edges.ts",
-      "ts-indexer/entities.ts",
-      "ts-indexer/fingerprint.ts",
-      "ts-indexer/metrics.ts",
-      "ts-indexer/program.ts",
-      "py-indexer.ts",
-      "py-indexer/calls.ts",
-      "py-indexer/fingerprint.ts",
-      "py-indexer/grammar.ts",
-      "index-common.ts",
+      "engines/indexing/ts-indexer.ts",
+      "engines/indexing/ts-indexer/commit-fs.ts",
+      "engines/indexing/ts-indexer/context.ts",
+      "engines/indexing/ts-indexer/discover.ts",
+      "engines/indexing/ts-indexer/edges.ts",
+      "engines/indexing/ts-indexer/entities.ts",
+      "engines/indexing/ts-indexer/fingerprint.ts",
+      "engines/indexing/ts-indexer/metrics.ts",
+      "engines/indexing/ts-indexer/program.ts",
+      "engines/indexing/py-indexer.ts",
+      "engines/indexing/py-indexer/calls.ts",
+      "engines/indexing/py-indexer/fingerprint.ts",
+      "engines/indexing/py-indexer/grammar.ts",
+      "engines/indexing/index-common.ts",
     ],
-    analysis: ["graph.ts", "queries.ts"],
-    diff: ["diff.ts"],
+    analysis: ["engines/analysis/graph.ts", "engines/analysis/queries.ts"],
+    diff: ["engines/diff.ts"],
   },
   access: {
-    "graph-store": ["ladybug.ts", "stores.ts", "projection.ts", "query-guard.ts"],
+    "graph-store": [
+      "access/graph-store/ladybug.ts",
+      "access/graph-store/stores.ts",
+      "access/graph-store/projection.ts",
+      "access/graph-store/query-guard.ts",
+    ],
     index: ["access/index-access.ts"],
-    repository: ["git.ts", "walk.ts", "base.ts", "access/repository-access.ts"],
+    repository: [
+      "access/repository/git.ts",
+      "access/repository/walk.ts",
+      "access/repository/base.ts",
+      "access/repository/repository-access.ts",
+    ],
   },
   utilities: {
-    utilities: ["compare.ts", "fsutil.ts", "logger.ts", "config.ts"],
+    utilities: ["utilities/compare.ts", "utilities/fsutil.ts", "utilities/logger.ts", "utilities/config.ts"],
   },
   contracts: {
     contracts: ["contracts/errors.ts", "contracts/graph.ts", "contracts/repository.ts", "contracts/store.ts"],
@@ -70,20 +86,25 @@ const BASELINE: string[] = [];
 
 // The src files that import each external package.
 const PACKAGES: Record<string, string[]> = {
-  "@ladybugdb/core": ["ladybug.ts"],
-  "@modelcontextprotocol/sdk": ["cli.ts", "index.ts", "server.ts"],
+  "@ladybugdb/core": ["access/graph-store/ladybug.ts"],
+  "@modelcontextprotocol/sdk": ["clients/cli.ts", "clients/index.ts", "clients/server.ts"],
   typescript: [
-    "ts-indexer/commit-fs.ts",
-    "ts-indexer/context.ts",
-    "ts-indexer/discover.ts",
-    "ts-indexer/edges.ts",
-    "ts-indexer/entities.ts",
-    "ts-indexer/fingerprint.ts",
-    "ts-indexer/metrics.ts",
-    "ts-indexer/program.ts",
+    "engines/indexing/ts-indexer/commit-fs.ts",
+    "engines/indexing/ts-indexer/context.ts",
+    "engines/indexing/ts-indexer/discover.ts",
+    "engines/indexing/ts-indexer/edges.ts",
+    "engines/indexing/ts-indexer/entities.ts",
+    "engines/indexing/ts-indexer/fingerprint.ts",
+    "engines/indexing/ts-indexer/metrics.ts",
+    "engines/indexing/ts-indexer/program.ts",
   ],
-  "web-tree-sitter": ["py-indexer.ts", "py-indexer/calls.ts", "py-indexer/fingerprint.ts", "py-indexer/grammar.ts"],
-  zod: ["server.ts"],
+  "web-tree-sitter": [
+    "engines/indexing/py-indexer.ts",
+    "engines/indexing/py-indexer/calls.ts",
+    "engines/indexing/py-indexer/fingerprint.ts",
+    "engines/indexing/py-indexer/grammar.ts",
+  ],
+  zod: ["clients/server.ts"],
 };
 
 function isAllowed(from: Unit, to: Unit): boolean {

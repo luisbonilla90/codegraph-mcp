@@ -5,13 +5,20 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import {
+  type ColumnType,
+  LadybugStore,
+  dbFileName,
+  plain,
+  toColumns,
+  writerBufferBytes,
+} from "../src/access/graph-store/ladybug.ts";
+import { buildProjection } from "../src/access/graph-store/projection.ts";
+import { closeStores, openStore } from "../src/access/graph-store/stores.ts";
 import { statePathFor } from "../src/access/index-access.ts";
-import { resolveConfig } from "../src/config.ts";
 import type { Graph } from "../src/contracts/graph.ts";
-import { type ColumnType, LadybugStore, dbFileName, plain, toColumns, writerBufferBytes } from "../src/ladybug.ts";
-import { buildProjection } from "../src/projection.ts";
-import { closeStores, openStore } from "../src/stores.ts";
-import { ensureFresh, resetFreshness } from "../src/sync.ts";
+import { ensureFresh, resetFreshness } from "../src/managers/sync.ts";
+import { resolveConfig } from "../src/utilities/config.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 import { storeContract } from "./store-contract.ts";
 

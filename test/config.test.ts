@@ -4,8 +4,8 @@ import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { indexPathFor, repoHash } from "../src/access/index-access.ts";
-import { USAGE, expandHome, parseCli, resolveConfig, resolveStore } from "../src/config.ts";
 import { UsageError } from "../src/contracts/errors.ts";
+import { USAGE, expandHome, parseCli, resolveConfig, resolveStore } from "../src/utilities/config.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 const HOME = "/home/tester";

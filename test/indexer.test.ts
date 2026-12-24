@@ -4,9 +4,9 @@ import os from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { indexPathFor } from "../src/access/index-access.ts";
-import { resolveConfig } from "../src/config.ts";
-import { writeFileAtomic } from "../src/fsutil.ts";
-import { runIndexer } from "../src/indexer.ts";
+import { runIndexer } from "../src/managers/indexer.ts";
+import { resolveConfig } from "../src/utilities/config.ts";
+import { writeFileAtomic } from "../src/utilities/fsutil.ts";
 import { configFor, fileMode, listTree, readJson, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];

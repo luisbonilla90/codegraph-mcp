@@ -12,7 +12,14 @@ import fs, {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, mock, test } from "node:test";
-import { LOG_LEVELS, type LogFields, NOOP_LOGGER, createFileLogger, errorFields, hashQuery } from "../src/logger.ts";
+import {
+  LOG_LEVELS,
+  type LogFields,
+  NOOP_LOGGER,
+  createFileLogger,
+  errorFields,
+  hashQuery,
+} from "../src/utilities/logger.ts";
 import { tempDir } from "./helpers.ts";
 
 const T0 = new Date("2026-03-10T12:00:00.000Z");

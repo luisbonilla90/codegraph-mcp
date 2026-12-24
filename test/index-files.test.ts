@@ -14,12 +14,12 @@ import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { indexPathFor, repoHash } from "../src/access/index-access.ts";
-import { ensureBaseIndex } from "../src/base-index.ts";
-import { type Config, resolveConfig } from "../src/config.ts";
-import { runIndexer } from "../src/indexer.ts";
-import { callTool } from "../src/server.ts";
-import { defaultSyncDeps, ensureFresh, resetFreshness } from "../src/sync.ts";
-import { GENERATOR } from "../src/ts-indexer.ts";
+import { callTool } from "../src/clients/server.ts";
+import { GENERATOR } from "../src/engines/indexing/ts-indexer.ts";
+import { ensureBaseIndex } from "../src/managers/base-index.ts";
+import { runIndexer } from "../src/managers/indexer.ts";
+import { defaultSyncDeps, ensureFresh, resetFreshness } from "../src/managers/sync.ts";
+import { type Config, resolveConfig } from "../src/utilities/config.ts";
 import { fileMode, gitRepo, readJson, tempDir, writeFiles } from "./helpers.ts";
 
 type T = Parameters<typeof tempDir>[0];

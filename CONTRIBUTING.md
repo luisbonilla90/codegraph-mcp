@@ -18,6 +18,6 @@ Rules that every change must keep (details in `CLAUDE.md`):
 - never store or return source code;
 - no network, never execute repository code;
 - domain code never writes Cypher (add a `GraphReader` method and implement it in the adapter);
-- index output stays deterministic (use `byCodeUnit` from `src/compare.ts` for sorting).
+- index output stays deterministic (use `byCodeUnit` from `src/utilities/compare.ts` for sorting).
 
 Commit messages follow Conventional Commits (`fix(queries): ...`).
