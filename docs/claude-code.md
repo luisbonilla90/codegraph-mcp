@@ -34,8 +34,11 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   `testsToRun`.
 - **Ad-hoc questions** (cycles, hotspots, largest functions): `cypher_read` (LadybugDB Cypher: one `CodeNode`
   table, filter on `kind`; `startLine`/`endLine`).
-- The graph covers JS/TS and Python (`.py`). Calls through untyped values or into libraries are not edges, so treat
-  "no dependents" as "none found", not proof. Python v1 has no type inference (`x.m()`, `self.a.m()` and calls on
+- The graph covers JS/TS and Python (`.py`). In JS/TS, a method call on a value of unknown type (`gate.acquire()` on a
+  parameter) is linked by name alone as `MayCall`: `impact` lists those callers apart, in `possibleCallers`, one item
+  per caller and line (`calls` holds the methods it may reach; production code before tests), and they may be wrong, so
+  check the call site. Calls into libraries, calls to standard JavaScript method names and calls with
+  more than 8 candidates have no edge, so treat "no dependents" as "none found", not proof. Python v1 has no type inference (`x.m()`, `self.a.m()` and calls on
   parameters are unresolved), does not follow re-exports through `__init__.py`, skips calls in default arguments and
   class-base expressions, resolves imports only from the repo root and `src/` (other roots, e.g. `src/python/`, show
   up as external), does not bind `__all__` or star-import names, skips `.pyi` and ignores dynamic calls. Test files:
@@ -59,10 +62,15 @@ RETURN properties(nodes(p), 'file') AS cycle LIMIT 10
 MATCH (n:CodeNode) WHERE n.repo = $repo AND n.fanIn IS NOT NULL
 RETURN n.file AS file, n.qname AS qname, n.fanIn AS fanIn ORDER BY fanIn DESC LIMIT 15
 
-// Dead-code candidates: no inheritance edge in, and no call/reference from non-test code
+// Calls inferred by method name (unknown receiver type; candidates = methods sharing that name). Lines are 0-based
+MATCH (c:CodeNode)-[r:MAY_CALL]->(n:CodeNode) WHERE n.repo = $repo
+RETURN c.file AS file, r.line AS line, coalesce(n.qname, n.name) AS calls, r.candidates AS candidates
+ORDER BY file, line, calls LIMIT 50
+
+// Dead-code candidates: no inheritance or possible call in, and no call/reference from non-test code
 MATCH (n:CodeNode)
 WHERE n.repo = $repo AND n.kind IN ['Function', 'Method', 'Class', 'Interface', 'Type', 'Enum'] AND n.isTest = false
-  AND NOT EXISTS { MATCH (:CodeNode)-[:EXTENDS|IMPLEMENTS]->(n) }
+  AND NOT EXISTS { MATCH (:CodeNode)-[:EXTENDS|IMPLEMENTS|MAY_CALL]->(n) }
   AND NOT EXISTS { MATCH (c:CodeNode)-[:CALLS|REFERENCES]->(n) WHERE c.isTest = false }
 RETURN n.file AS file, n.qname AS qname, n.kind AS kind, n.exported AS exported ORDER BY file, qname LIMIT 50
 
@@ -77,4 +85,7 @@ Caveats when reading these metrics:
 - `fanIn`/`fanOut` exist only on entities; they are `null` on `File` nodes.
 - `fanIn` includes callers from tests, so it overstates how coupled production code is.
 - `CO_CHANGES` needs git history: with few commits it carries no signal.
-- The dead-code list is candidates only: exported API, dynamic use and untyped calls are not edges.
+- `MAY_CALL` is inferred by name: `fanIn`/`fanOut`, `dependencies`, `tests_for`, `diff_vs_base` and the
+  `estimate_change` score ignore it.
+- The dead-code list is candidates only: exported API and dynamic use are not edges, and calls on values of unknown
+  type are only guessed (not for standard method names, more than 8 candidates, or destructured methods).

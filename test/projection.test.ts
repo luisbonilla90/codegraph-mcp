@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  CORE_REL_TYPES,
   buildProjection,
   chunks,
   groupBy,
@@ -16,6 +17,8 @@ describe("projection helpers", () => {
   test("relType maps index link types and normalizes unknown ones", () => {
     assert.equal(relType("Call"), "CALLS");
     assert.equal(relType("Override"), "OVERRIDES");
+    assert.equal(relType("MayCall"), "MAY_CALL");
+    assert.ok(CORE_REL_TYPES.includes("MAY_CALL"));
     assert.equal(relType("ImportSource"), "IMPORTS_FROM");
     assert.equal(relType("someWeird-type"), "SOME_WEIRD_TYPE");
     assert.equal(relType("9lives"), "_9LIVES");

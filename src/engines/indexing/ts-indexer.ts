@@ -19,7 +19,7 @@ import { createTsProgram } from "./ts-indexer/program.ts";
 // index-common.ts so another language indexer can reuse them.
 
 // Bump also when the entity fingerprints, or the way the bundled parsers shape the tree, change.
-export const GENERATOR = "codegraph-builtin/6";
+export const GENERATOR = "codegraph-builtin/7";
 
 export { isTestEntry, isTestPath, stableId } from "./index-common.ts";
 export { cyclomatic } from "./ts-indexer/metrics.ts";
@@ -55,6 +55,7 @@ export function buildIndexFrom(root: string, repoId: string, input: IndexInput):
     declToId: new Map(),
     ownerOf: new Map(),
     files: [],
+    members: new Map(),
   };
   addFiles(ctx, files);
   discoverEntities(ctx);

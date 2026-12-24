@@ -18,7 +18,7 @@ export type EntityRef = Entity & { file?: string };
 export type Relationship = { type?: string; source: EntityRef; target: EntityRef; data?: unknown };
 
 export type EntityKind = "Function" | "Method" | "Class" | "Interface" | "Type" | "Enum" | "Namespace";
-export type LinkKind = "Call" | "Reference" | "Inheritance" | "Implementation" | "Override" | "Import";
+export type LinkKind = "Call" | "Reference" | "Inheritance" | "Implementation" | "Override" | "Import" | "MayCall";
 
 export type IndexStats = {
   files: number;

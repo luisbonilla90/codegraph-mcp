@@ -67,6 +67,13 @@ function findEntities(sf: ts.SourceFile): { found: Map<ts.Node, Found>; owned: S
   return { found, owned };
 }
 
+/** Remembers a class or object-literal member as a candidate for calls on untyped receivers. */
+function addMember(ctx: TsContext, name: string, id: string): void {
+  const ids = ctx.members.get(name);
+  if (ids) ids.push(id);
+  else ctx.members.set(name, [id]);
+}
+
 /** Pass 1: entities of one file, in traversal order (ordinals depend on it). */
 function discoverFile(ctx: TsContext, f: FileCtx): void {
   const { sf, file } = f;
@@ -98,6 +105,7 @@ function discoverFile(ctx: TsContext, f: FileCtx): void {
           : undefined,
       ...fingerprint(decl, overloads),
     });
+    if (decl.kind === "Method" && !isTestPath(file.rel)) addMember(ctx, decl.name, id);
     for (const d of decl.declNodes) ctx.declToId.set(d, id);
     ctx.ownerOf.set(node, id);
     ts.forEachChild(node, (c) => visit(c, id, qname));

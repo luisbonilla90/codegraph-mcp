@@ -15,4 +15,6 @@ export type TsContext = TsProgram & {
   /** Entity-declaring node → entity id (filled by pass 1). */
   ownerOf: Map<ts.Node, string>;
   files: FileCtx[];
+  /** Method name → ids of the members with it outside test files (filled by pass 1): MayCall candidates. */
+  members: Map<string, string[]>;
 };

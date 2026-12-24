@@ -6,7 +6,7 @@ import type { ProjectedNode, ProjectedRel, Projection, Row } from "../../contrac
 // store loads the same Projection, so what a query can see does not depend on the backend. Never carries source code: only scalars and homogeneous lists.
 
 /** Bump when the projected shape (properties, relationship types, semantics) changes: forces reloads. */
-export const PROJECTION_VERSION = 2;
+export const PROJECTION_VERSION = 3;
 
 export type ProjectionStats = { nodes: number; relationships: Record<string, number> };
 
@@ -31,6 +31,7 @@ const REL_TYPES: Record<string, string> = {
   Override: "OVERRIDES",
   Import: "IMPORTS",
   ImportSource: "IMPORTS_FROM",
+  MayCall: "MAY_CALL",
 };
 
 /** Relationship types every store must know, even when a repo has none of them. */
@@ -43,6 +44,7 @@ export const CORE_REL_TYPES = [
   "OVERRIDES",
   "IMPORTS",
   "CO_CHANGES",
+  "MAY_CALL",
 ];
 
 /** Always a safe identifier: [A-Z_][A-Z0-9_]*. */

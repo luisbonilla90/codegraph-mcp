@@ -3,8 +3,23 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { storeKey } from "../src/access/graph-store/stores.ts";
-import type { Direction, EntityRow, GraphReader, Neighbor, RawQueryPort, Row } from "../src/contracts/store.ts";
-import { MAX_VISITED, cypherRead, estimateChange, findEntity, impact } from "../src/engines/analysis/queries.ts";
+import type {
+  Direction,
+  EntityRow,
+  GraphReader,
+  Neighbor,
+  PossibleCaller,
+  RawQueryPort,
+  Row,
+} from "../src/contracts/store.ts";
+import {
+  LIST_CAP,
+  MAX_VISITED,
+  cypherRead,
+  estimateChange,
+  findEntity,
+  impact,
+} from "../src/engines/analysis/queries.ts";
 
 /** Reader answering from a script: dependents of the target, importers, history, coupling. */
 class ScriptedReader implements GraphReader, RawQueryPort {
@@ -17,6 +32,7 @@ class ScriptedReader implements GraphReader, RawQueryPort {
     commits?: number;
     coupling?: { file: string; coChanges: number }[];
     byName?: EntityRow[];
+    possible?: PossibleCaller[];
   };
   constructor(opts: ScriptedReader["opts"]) {
     this.opts = opts;
@@ -42,6 +58,9 @@ class ScriptedReader implements GraphReader, RawQueryPort {
   async neighbors(_r: string, ids: string[], _d: Direction, maxRows: number): Promise<Neighbor[]> {
     if (!ids.includes(this.opts.target.id)) return [];
     return this.opts.dependents.map((d) => ({ ...d, via: "CALLS" })).slice(0, maxRows);
+  }
+  async possibleCallers(_r: string, ids: string[], maxRows: number) {
+    return (this.opts.possible ?? []).filter((c) => ids.includes(c.targetId)).slice(0, maxRows);
   }
   async importersOf(_r: string, files: string[]) {
     return files.includes(this.opts.target.file) ? (this.opts.importers ?? []) : [];
@@ -82,6 +101,104 @@ const dep = (i: number, module: string, isTest = false): EntityRow => ({
   module,
   isTest,
   testEntry: isTest,
+});
+
+describe("possible callers", () => {
+  const caller = (id: string, file: string, line: number, targetId: string, isTest = false): PossibleCaller => ({
+    id,
+    file,
+    qname: id,
+    isTest,
+    line,
+    targetId,
+    targetFile: "src/core/a.ts",
+    targetQname: targetId === "t" ? "f" : "g1",
+    candidates: 2,
+  });
+  const run = (possible: PossibleCaller[]) => {
+    const g = new ScriptedReader({ target, dependents: [dep(1, "src/api")], possible });
+    return estimateChange(g, "r", [{ path: "src/core/a.ts", name: "f" }]).then(async (e) => ({
+      estimate: e,
+      impact: await impact(g, "r", [{ path: "src/core/a.ts", name: "f" }]),
+    }));
+  };
+
+  test("targets first, production before tests, then by position; known callers are left out", async () => {
+    const { estimate, impact: r } = await run([
+      caller("onDependent", "a.ts", 1, "d1"),
+      caller("late", "c.ts", 9, "t"),
+      caller("early", "c.ts", 2, "t"),
+      caller("spec", "b.test.ts", 0, "t", true),
+      caller("d1", "src/api/f1.ts", 3, "t"),
+      caller("t", "src/core/a.ts", 4, "d1"),
+    ]);
+    const item = (file: string, qname: string, line: number, calls: string) => ({
+      file,
+      qname,
+      line,
+      calls: [calls],
+      candidates: 2,
+    });
+    assert.deepEqual(r.possibleCallers, {
+      total: 4,
+      truncated: false,
+      items: [
+        item("c.ts", "early", 2, "f"),
+        item("c.ts", "late", 9, "f"),
+        { ...item("b.test.ts", "spec", 0, "f"), isTest: true },
+        item("a.ts", "onDependent", 1, "g1"),
+      ],
+    });
+    assert.equal(estimate.signals.possibleCallers, 4);
+    const without = await run([]);
+    assert.equal(estimate.score, without.estimate.score);
+    assert.deepEqual({ ...r, possibleCallers: undefined }, { ...without.impact, possibleCallers: undefined });
+  });
+
+  test("one item per caller, line and candidate count; a mixed group counts as reaching a target", async () => {
+    const onTarget = caller("both", "z.ts", 5, "t");
+    const onDependent = caller("both", "z.ts", 5, "d1");
+    const { estimate, impact: r } = await run([
+      caller("dependentOnly", "a.ts", 1, "d1"),
+      onDependent,
+      onTarget,
+      { ...onTarget, targetQname: "g1" },
+      { ...onDependent, targetQname: "other", candidates: 3 },
+      { ...onTarget, line: 7 },
+      { ...onTarget, candidates: 4 },
+    ]);
+    assert.deepEqual(
+      r.possibleCallers.items.map((i) => [i.qname, i.line, i.calls, i.candidates]),
+      [
+        ["both", 5, ["f", "g1"], 2],
+        ["both", 5, ["f"], 4],
+        ["both", 7, ["f"], 2],
+        ["dependentOnly", 1, ["g1"], 2],
+        ["both", 5, ["other"], 3],
+      ],
+    );
+    assert.equal(r.possibleCallers.total, 5);
+    assert.equal(estimate.signals.possibleCallers, 5);
+  });
+
+  test("the list is capped, the total is not", async () => {
+    // Every call has two rows: the cap applies to the grouped items.
+    const many = Array.from({ length: LIST_CAP + 1 }, (_, i) => caller(`c${i}`, "c.ts", i, "t")).flatMap((c) => [
+      c,
+      { ...c, targetQname: "g1" },
+    ]);
+    const { impact: r } = await run(many);
+    assert.deepEqual(
+      [r.possibleCallers.total, r.possibleCallers.truncated, r.possibleCallers.items.length],
+      [LIST_CAP + 1, true, LIST_CAP],
+    );
+  });
+
+  test("a full page from the store is reported as truncated", async () => {
+    const full = Array.from({ length: MAX_VISITED * 2 }, () => caller("d1", "c.ts", 0, "t"));
+    const { impact: r } = await run(full);
+    assert.deepEqual(r.possibleCallers, { total: 0, truncated: true, items: [] });
+  });
 });
 
 describe("test lists", () => {
@@ -255,6 +372,6 @@ describe("cypherRead and store identity", () => {
 
   test("storeKey identifies the target and the projection version", () => {
     assert.equal(storeKey(undefined), null);
-    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p2");
+    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p3");
   });
 });

@@ -206,7 +206,7 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
     assert.equal(indexed.isError, undefined);
     assert.match(
       indexed.content[0].text,
-      /^Indexed\.\nstdout: files=2 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=\d+\nstderr: $/,
+      /^Indexed\.\nstdout: files=2 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 MayCall=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=\d+\nstderr: $/,
     );
     const entities = JSON.parse((await call("list_file_entities", { path: "src/util.js" })).content[0].text);
     assert.deepEqual(entities, [

@@ -78,7 +78,7 @@ const jsRef = (name: string, line: number) => ({
 const FOO_CALLS_BAR = { type: "Call", source: jsRef("foo", 0), target: jsRef("bar", 1), data: { count: 1, line: 0 } };
 
 const INDEX_SUMMARY =
-  /^Indexed\.\nstdout: files=2 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=\d+\nstderr: $/;
+  /^Indexed\.\nstdout: files=2 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 MayCall=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=\d+\nstderr: $/;
 
 const QUERIES: [string, Record<string, string>][] = [
   ["list_file_entities", { path: "src/app.py" }],
@@ -213,7 +213,7 @@ describe("tools", () => {
     const out = (await text("index")).text.replace(/ms=\d+/, "ms=N");
     assert.match(
       out,
-      /^Indexed\.\nstdout: files=3 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=N\nstderr: (syntax error in bad\.ts: [^\n]+\n?)+$/,
+      /^Indexed\.\nstdout: files=3 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 MayCall=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=N\nstderr: (syntax error in bad\.ts: [^\n]+\n?)+$/,
     );
   });
 
@@ -465,6 +465,31 @@ describe("graph tools over an embedded store", () => {
     const unsafe = await text("cypher_read", { query: "MATCH (n) SET n.x = 1" });
     assert.equal(unsafe.isError, true);
     assert.equal((await text("impact", { path: "src/none.py" })).isError, true);
+  });
+
+  test("a call on an untyped receiver shows as MayCall and as a possible caller", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeFiles(repo, {
+      "src/gate.js": "export class Gate { acquire() {} }\n",
+      "src/job.js": "export function job(gate) { gate.acquire(); }\n",
+    });
+    const config = configFor(repo, join(base, "home"), { CODEGRAPH_BACKEND: "ladybug" });
+    t.after(() => closeStores());
+    resetFreshness();
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse((await callTool(config, name, args)).content[0].text);
+    const impacted = await call("impact", { path: "src/gate.js", name: "Gate.acquire" });
+    assert.deepEqual(impacted.possibleCallers, {
+      total: 1,
+      truncated: false,
+      items: [{ file: "src/job.js", qname: "job", line: 0, calls: ["Gate.acquire"], candidates: 1 }],
+    });
+    const rels = await call("list_entity_relationships", { path: "src/job.js", name: "job" });
+    assert.deepEqual(
+      rels.map((r: { type: string; data: unknown }) => [r.type, r.data]),
+      [["MayCall", { count: 1, line: 0, candidates: 1 }]],
+    );
   });
 
   test("missing arguments are reported as invalid arguments", async (t) => {
