@@ -2,8 +2,8 @@
 
 ## 0.4.0
 
-- Calls on values without a known type (`gate.acquire()` on a parameter) are inferred by method name as `MayCall` links
-  (`MAY_CALL` in the graph); `impact` lists them as `possibleCallers` and `estimate_change` counts them; existing indexes are rebuilt once.
+- Calls on values without a known type (`gate.authorize()` on a parameter), in JS/TS and Python, are inferred by method
+  name as `MayCall` links (`MAY_CALL` in the graph); `impact` lists them as `possibleCallers` and `estimate_change` counts them; existing indexes are rebuilt once.
 - Fix: a source file with one line over 1000 chars was left out of the index as minified; now only files where such lines
   hold more than half of the first 64 KB are; existing indexes are rebuilt once.
 - `diff_vs_base` reports entities changed in place (`entities.modified`, `signature` or `body`); existing indexes are rebuilt once.

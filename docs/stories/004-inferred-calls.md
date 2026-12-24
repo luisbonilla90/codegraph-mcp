@@ -1,6 +1,6 @@
 # Story 004 — Llamadas inferidas por nombre (`MayCall`)
 
-**Estado:** hecho · **Tipo:** feature · **Afecta:** indexador JS/TS, grafo, `impact`, `estimate_change`
+**Estado:** hecho · **Tipo:** feature · **Afecta:** indexadores JS/TS y Python, grafo, `impact`, `estimate_change`
 
 ## Problema
 
@@ -48,11 +48,36 @@ mayoría con un solo candidato.
 - Nombres muy repetidos (más de 8) no se enlazan.
 - No se sigue más allá: los llamadores de un posible llamador no se listan.
 
+## Python
+
+Los mismos límites (0 o más de 8 candidatos), datos (`count`, `line`, `candidates`) y precedencia de `Call`; la parte
+común está en `index-common.ts` (`MayCallCandidates`). `unresolvedCalls` no cambia.
+
+### Diseño
+
+- Se enlaza una llamada a atributo que queda sin resolver: `param.m()`, `self.a.m()`, `local.m()`, `self.m()`/`cls.m()`
+  que no está en la clase ni en sus bases, y receptores que no son un nombre con puntos (`make().m()`, `xs[0].m()`).
+- Sin enlace para `super().m()`, nombres sueltos (`f()`), `mod.f()` sobre un módulo indexado (falta una función, no es
+  un método) ni receptores que vienen de una librería (`requests.Session().get()`).
+- Candidatos: métodos de clase de archivos Python fuera de tests. No hay enlaces entre Python y JS/TS.
+- Sin enlace para dunders (`__x__`) ni para los nombres de `py-indexer/standard-names.ts` (métodos públicos de tipos
+  builtin y de la biblioteca estándar; literal y congelada).
+
+### Medición
+
+En `repo_a`, solo llamadas de código de producción: 6.577 llamadas a atributo sin resolver; 1.829 coinciden por nombre
+con un método del repo; 383 quedan al excluir los nombres estándar, 209 de ellas con un solo candidato. El ruido típico
+es un método de librería que se llama igual que uno del repo (`begin`).
+
+### Límites
+
+- No hay inferencia de tipos: un objeto de librería guardado en una variable local, un atributo o un parámetro no se
+  reconoce como externo.
+
 ## Fuera de alcance
 
 Posibles continuaciones:
 
-- Python: `x.m()` y `self.a.m()`.
 - Nodos para librerías externas.
 - Que `dependencies` y `tests_for` usen `MayCall`.
 - Métodos desestructurados (`const { acquire } = gate; acquire()`).

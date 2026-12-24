@@ -34,12 +34,12 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   `testsToRun`.
 - **Ad-hoc questions** (cycles, hotspots, largest functions): `cypher_read` (LadybugDB Cypher: one `CodeNode`
   table, filter on `kind`; `startLine`/`endLine`).
-- The graph covers JS/TS and Python (`.py`). In JS/TS, a method call on a value of unknown type (`gate.acquire()` on a
+- The graph covers JS/TS and Python (`.py`). A method call on a value of unknown type (`gate.authorize()` on a
   parameter) is linked by name alone as `MayCall`: `impact` lists those callers apart, in `possibleCallers`, one item
   per caller and line (`calls` holds the methods it may reach; production code before tests), and they may be wrong, so
-  check the call site. Calls into libraries, calls to standard JavaScript method names and calls with
-  more than 8 candidates have no edge, so treat "no dependents" as "none found", not proof. Python v1 has no type inference (`x.m()`, `self.a.m()` and calls on
-  parameters are unresolved), does not follow re-exports through `__init__.py`, skips calls in default arguments and
+  check the call site. Calls into libraries, calls to standard JavaScript or Python method names
+  (Python dunders too) and calls with more than 8 candidates have no edge, so treat "no dependents" as "none found", not proof. Python v1 has no type inference (`x.m()`, `self.a.m()` and calls on
+  parameters only get `MayCall`), does not follow re-exports through `__init__.py`, skips calls in default arguments and
   class-base expressions, resolves imports only from the repo root and `src/` (other roots, e.g. `src/python/`, show
   up as external), does not bind `__all__` or star-import names, skips `.pyi` and ignores dynamic calls. Test files:
   `test_*.py` and `*_test.py` are entries for `tests_for`; `conftest.py` and helpers are not. A reached helper is

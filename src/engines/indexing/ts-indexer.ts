@@ -1,12 +1,13 @@
 import { walkSources } from "../../access/repository/walk.ts";
 import type { BuiltinGraph } from "../../contracts/graph.ts";
 import type { IndexFs, Skipped, SourceFile } from "../../contracts/repository.ts";
-import { GraphBuilder } from "./index-common.ts";
+import { GraphBuilder, MayCallCandidates } from "./index-common.ts";
 import { indexPython, initPython, isPythonPath } from "./py-indexer.ts";
 import type { TsContext } from "./ts-indexer/context.ts";
 import { addFiles, discoverEntities } from "./ts-indexer/discover.ts";
 import { collectEdges, markExports } from "./ts-indexer/edges.ts";
 import { createTsProgram } from "./ts-indexer/program.ts";
+import { STANDARD_NAMES } from "./ts-indexer/standard-names.ts";
 
 // Builtin indexer: TypeScript compiler API over JS/TS sources. Runs in-process, reads
 // files only (never executes repo code, no network), resolves calls/references through
@@ -19,7 +20,7 @@ import { createTsProgram } from "./ts-indexer/program.ts";
 // index-common.ts so another language indexer can reuse them.
 
 // Bump also when the entity fingerprints, or the way the bundled parsers shape the tree, change.
-export const GENERATOR = "codegraph-builtin/8";
+export const GENERATOR = "codegraph-builtin/9";
 
 export { isTestEntry, isTestPath, stableId } from "./index-common.ts";
 export { cyclomatic } from "./ts-indexer/metrics.ts";
@@ -55,7 +56,7 @@ export function buildIndexFrom(root: string, repoId: string, input: IndexInput):
     declToId: new Map(),
     ownerOf: new Map(),
     files: [],
-    members: new Map(),
+    members: new MayCallCandidates(STANDARD_NAMES),
   };
   addFiles(ctx, files);
   discoverEntities(ctx);
