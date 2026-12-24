@@ -9,7 +9,7 @@ import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { type MainDeps, type ShutdownReason, main } from "../src/cli.ts";
 import { type Config, USAGE, indexPathFor, resolveConfig } from "../src/config.ts";
 import type { LogFields, Logger } from "../src/logger.ts";
-import { closeStores } from "../src/stores.ts";
+import { closeStores, openStore } from "../src/stores.ts";
 import { envFor, fileMode, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
@@ -237,6 +237,27 @@ describe("main: with an embedded graph store", () => {
     const { d, logs } = deps(env);
     assert.equal(await main([repo], d), null);
     assert.deepEqual(logs, ["MCP Server CodeGraph (hardened) on stdio. indexer=builtin repo=r store=ladybug"]);
+  });
+
+  // Not observable on the built process: exiting releases the read-only database either way.
+  test("shutdown closes the store a tool call opened", async (t) => {
+    const { repo, home } = setup(t);
+    t.after(() => closeStores());
+    const env = envFor(home, { CODEGRAPH_BACKEND: "ladybug" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const { d, shutdown } = deps(env, (server) => server.connect(serverTransport));
+    await main([repo], d);
+    const client = new Client({ name: "t", version: "0" });
+    await client.connect(clientTransport);
+    t.after(() => client.close());
+    await client.callTool({ name: "find_entity", arguments: { name: "foo" } });
+    const config = resolveConfig(repo, env, os.homedir());
+    assert.ok(config.store);
+    const store = await openStore(config.store); // the cached instance the tool call used
+    const close = t.mock.method(store, "close");
+    await shutdown[0]("SIGTERM");
+    assert.equal(close.mock.callCount(), 1);
+    assert.notEqual(await openStore(config.store), store, "the closed store is not handed out again");
   });
 
   test("--sync loads the store and reports counts", async (t) => {
