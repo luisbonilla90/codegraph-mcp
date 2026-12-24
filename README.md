@@ -179,8 +179,8 @@ in a monorepo, a `node_modules` symlink to a workspace package is read from disk
 Inside a git work tree the candidate files come from `git ls-files --cached --others
 --exclude-standard` (so `.gitignore`d build output is skipped); otherwise the tree is walked. Also skipped:
 `node_modules`, `dist`, `build`, `out`, `target`, `coverage`, `vendor`, virtualenvs, `.d.ts`, files over 1 MB
-and minified files (a line over 1000 chars). Only files of the repo enter the TypeScript program: imports of
-packages are recorded as `external` names, never loaded.
+and minified files (lines over 1000 chars hold more than half of the first 64 KB). Only files of the repo enter
+the TypeScript program: imports of packages are recorded as `external` names, never loaded.
 
 - Directories whose names start with `.` (`.git`, `.github`, `.claude`, …) are never indexed. Dot files are.
 - Symlinks are followed only when their target is inside the repo and not in a dot directory; links
