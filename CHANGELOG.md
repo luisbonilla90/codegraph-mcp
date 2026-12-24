@@ -23,6 +23,8 @@
 - Fix: without a graph store, the `index` tool now takes the sync lock, records the sync state (the next query no longer
   re-indexes) and logs `index.build` and `sync`.
 - Fix: `--index-only` writing the repo's own index takes the sync lock, so it cannot overwrite a newer one.
+- Fix: a server closed while indexing no longer leaves its lock file and partial build directory behind.
+- The sources are organised in layers (`clients`, `managers`, `engines`, `access`, `utilities`, `contracts`), with no behaviour change.
 
 ## 0.4.0-hardened
 

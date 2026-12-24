@@ -1,8 +1,9 @@
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { UsageError } from "../contracts/errors.ts";
 import { createManager, serverDeps } from "../managers/codegraph-manager.ts";
-import { type Config, parseCli } from "../utilities/config.ts";
+import type { Config } from "../utilities/config.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "../utilities/logger.ts";
+import { parseCli } from "./cli-args.ts";
 import { createServer } from "./server.ts";
 
 export type MainDeps = {

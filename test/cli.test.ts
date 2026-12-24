@@ -8,8 +8,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { closeStores, openStore } from "../src/access/graph-store/stores.ts";
 import { indexPathFor } from "../src/access/index-access.ts";
+import { USAGE } from "../src/clients/cli-args.ts";
 import { type MainDeps, type ShutdownReason, main } from "../src/clients/cli.ts";
-import { type Config, USAGE, resolveConfig } from "../src/utilities/config.ts";
+import { type Config, resolveConfig } from "../src/utilities/config.ts";
 import type { LogFields, Logger } from "../src/utilities/logger.ts";
 import { envFor, fileMode, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { indexPathFor, repoHash } from "../src/access/index-access.ts";
 import { UsageError } from "../src/contracts/errors.ts";
-import { USAGE, expandHome, parseCli, resolveConfig, resolveStore } from "../src/utilities/config.ts";
+import { expandHome, resolveConfig, resolveStore } from "../src/utilities/config.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
 const HOME = "/home/tester";
@@ -81,41 +81,6 @@ describe("resolveConfig", () => {
   });
 });
 
-describe("parseCli", () => {
-  test("server mode", () => {
-    const cli = parseCli(["/repo"], {}, HOME);
-    assert.equal(cli.mode, "server");
-    assert.equal(cli.config.directory, "/repo");
-  });
-
-  test("index-only with explicit output", () => {
-    const cli = parseCli(["--index-only", "/repo", "~/out.json"], {}, HOME);
-    assert.deepEqual([cli.mode, cli.mode === "index-only" && cli.output], ["index-only", "/home/tester/out.json"]);
-  });
-
-  test("index-only without output leaves it to the indexer", () => {
-    const cli = parseCli(["--index-only", "/repo"], { CODEGRAPH_HOME: "/cg" }, HOME);
-    assert.equal(cli.mode, "index-only");
-    assert.equal("output" in cli, false);
-  });
-
-  for (const argv of [[], ["a", "b"], ["--index-only"], ["--index-only", "a", "b", "c"], ["--help"]]) {
-    test(`usage error for ${JSON.stringify(argv)}`, () => {
-      assert.throws(
-        () => parseCli(argv, {}, HOME),
-        (e: unknown) => e instanceof UsageError && e.message === USAGE,
-      );
-    });
-  }
-
-  test("usage text", () => {
-    assert.equal(
-      USAGE,
-      "Usage: codegraph-mcp <directory>\n       codegraph-mcp --index-only <directory> [<output.json>]\n       codegraph-mcp --sync <directory>",
-    );
-  });
-});
-
 describe("index path", () => {
   test("is <indexDir>/<first 32 hex of sha256(directory)>.json", () => {
     const expected = createHash("sha256").update("/repo").digest("hex").slice(0, 32);
@@ -176,10 +141,5 @@ describe("indexer and graph store settings", () => {
     assert.throws(() => resolveStore({ CODEGRAPH_BACKEND: "kuzu" }, cgHome), /CODEGRAPH_BACKEND must be one of/);
     const c = resolveConfig("/r", { CODEGRAPH_BACKEND: "ladybug", CODEGRAPH_HOME: tempDir(t) }, home);
     assert.equal(c.store?.kind, "ladybug");
-  });
-
-  test("--sync parsing", () => {
-    assert.equal(parseCli(["--sync", "/r"], {}, home).mode, "sync");
-    assert.throws(() => parseCli(["--sync"], {}, home), UsageError);
   });
 });

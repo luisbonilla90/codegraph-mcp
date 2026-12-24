@@ -17,7 +17,13 @@ type Unit = { layer: Layer; component: string };
 // IDesign (Löwy) layers: layer -> component -> src-relative files.
 const LAYERS: Record<Layer, Record<string, string[]>> = {
   clients: {
-    clients: ["clients/index.ts", "clients/cli.ts", "clients/server.ts"],
+    clients: [
+      "clients/index.ts",
+      "clients/cli.ts",
+      "clients/cli-args.ts",
+      "clients/server.ts",
+      "clients/index-summary.ts",
+    ],
   },
   manager: {
     manager: [

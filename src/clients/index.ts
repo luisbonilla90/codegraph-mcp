@@ -10,8 +10,7 @@
  *  - The index is stored OUTSIDE the repository (~/.codegraph/indexes, mode 0600),
  *    so it can never be committed by accident.
  *
- * Module layout: config (CLI/env) · walk (file discovery) · ts-indexer (builtin indexer) ·
- * indexer (write index) · graph (queries) · server (MCP tools) · cli (entry point).
+ * Module layout: src/ holds the layer folders clients, managers, engines, access, utilities and contracts.
  */
 
 import os from "node:os";
