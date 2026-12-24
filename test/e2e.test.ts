@@ -15,7 +15,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { indexPathFor } from "../src/access/index-access.ts";
 import { resolveConfig } from "../src/config.ts";
-import { ROOT, envFor, fileMode, gitRepo, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
+import { ROOT, envFor, fileMode, gitRepo, readJson, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 const run = promisify(execFile);
 // A process that hangs (e.g. starts serving when it should have refused) fails fast instead of blocking the suite.
@@ -135,11 +135,25 @@ async function spawnServer(t: TestContext, repo: string, env: Record<string, str
   return {
     child,
     request,
+    send,
     pid: child.pid as number,
     output: () => stdout,
     exit: () => within(exited, "the server to exit"),
   };
 }
+
+/** Enough JavaScript that loading it into the graph store takes long enough to be interrupted. */
+function writeBigRepo(root: string): void {
+  const files: Record<string, string> = {};
+  for (let f = 0; f < 60; f++) {
+    files[`src/m${f}.js`] = Array.from({ length: 40 }, (_, i) => `export function f${f}_${i}() {}\n`).join("");
+  }
+  writeFiles(root, files);
+}
+
+const namesIn = (dir: string) => (existsSync(dir) ? readdirSync(dir) : []);
+const locksIn = (home: string) => namesIn(join(home, "indexes")).filter((n) => n.endsWith(".lock"));
+const buildsIn = (home: string) => namesIn(join(home, "ladybug")).filter((n) => n.startsWith(".build-"));
 
 /** src/app.ts calls into src/lib/math.ts; one test reaches it through app.ts, the other imports it. */
 const CALL_FILES = {
@@ -386,6 +400,37 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
         );
       });
     }
+  }
+
+  for (const [reason, code, shutDown] of [
+    ["SIGTERM", 143, (s) => s.child.kill("SIGTERM")],
+    ["stdin", 0, (s) => s.child.stdin.end()],
+  ] as [string, number, (s: Awaited<ReturnType<typeof spawnServer>>) => void][]) {
+    test(`shutdown by ${reason} during the first index leaves no lock or build directory`, async (t) => {
+      const { repo, home, env } = setup(t);
+      writeBigRepo(repo);
+      const ladybug = { ...env, CODEGRAPH_BACKEND: "ladybug" };
+      const server = await spawnServer(t, repo, ladybug);
+      server.send({ id: 99, method: "tools/call", params: { name: "find_entity", arguments: { name: "foo" } } });
+      const deadline = Date.now() + 10_000;
+      while (buildsIn(home).length === 0) {
+        assert.ok(Date.now() < deadline, "timed out waiting for the store load to start");
+        await sleep(2);
+      }
+      assert.equal(locksIn(home).length, 1, "the index lock is held during the load");
+      shutDown(server);
+      assert.deepEqual(await server.exit(), [code, null]);
+
+      // The load really was interrupted: no reply to the call and no finished sync.
+      assert.doesNotMatch(server.output(), /"id":99\b/);
+      const events = eventsOf(readLog(home), server.pid);
+      assert.ok(events.includes("server.stop"));
+      assert.ok(!events.includes("sync"), "the sync did not finish");
+      assert.deepEqual({ locks: locksIn(home), builds: buildsIn(home) }, { locks: [], builds: [] });
+
+      const next = await connect(t, repo, ladybug);
+      assert.equal((await next.query("find_entity", { name: "foo" })).length, 1);
+    });
   }
 
   test("stdout carries only JSON-RPC messages", async (t) => {
