@@ -169,6 +169,22 @@ describe("tool events", () => {
     );
   });
 
+  test("index without a store records the sync: the next query is fresh, with one index.build", async (t) => {
+    const config = configAt(t, "none");
+    resetFreshness();
+    const rec = recorder();
+    const indexed = await callTool(config, "index", {}, serverDeps(rec));
+    assert.notEqual(indexed.isError, true);
+    assert.deepEqual(names(rec), ["tool.call", "index.build", "sync", "tool.result"]);
+    resetFreshness();
+    await callTool(config, "list_file_entities", { path: "src/app.py" }, serverDeps(rec));
+    assert.equal(byEvent(rec, "index.build").length, 1);
+    assert.deepEqual(
+      byEvent(rec, "sync").map((r) => r.fields.status),
+      ["reindexed", "fresh"],
+    );
+  });
+
   test("explicit sync dependencies keep their own logger", async (t) => {
     const config = configAt(t);
     t.after(() => closeStores());

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { indexPathFor, resolveConfig } from "../src/config.ts";
 import { writeFileAtomic } from "../src/fsutil.ts";
@@ -111,22 +111,38 @@ describe("runIndexer", () => {
     await assert.rejects(runIndexer(file, output), { message: `Not a directory: ${join(repo, "README.md")}` });
   });
 
+  /** Indexes once, then makes the output's directory read-only: the next run fails and changes nothing there. */
+  async function assertKeptInReadOnlyDir({ repo, config }: ReturnType<typeof setup>, output: string) {
+    await runIndexer(config, output);
+    const previous = readFileSync(output, "utf-8");
+    writeFiles(repo, { "src/new.py": "def fresh(): pass\n" });
+    chmodSync(dirname(output), 0o500);
+    try {
+      await assert.rejects(runIndexer(config, output), { code: "EACCES" });
+    } finally {
+      chmodSync(dirname(output), 0o700);
+    }
+    assert.equal(readFileSync(output, "utf-8"), previous);
+    assert.deepEqual(readdirSync(dirname(output)), [basename(output)]);
+  }
+
   test(
     "a failed write rejects, keeps the previous index and leaves nothing behind",
     { skip: process.getuid?.() === 0 },
     async (t) => {
-      const { repo, config, output } = setup(t);
-      await runIndexer(config, output);
-      const previous = readFileSync(output, "utf-8");
-      writeFiles(repo, { "src/new.py": "def fresh(): pass\n" });
-      chmodSync(config.indexDir, 0o500);
-      try {
-        await assert.rejects(runIndexer(config, output), { code: "EACCES" });
-      } finally {
-        chmodSync(config.indexDir, 0o700);
-      }
-      assert.equal(readFileSync(output, "utf-8"), previous);
-      assert.deepEqual(readdirSync(config.indexDir), [basename(output)]);
+      const env = setup(t);
+      const dir = join(env.base, "out");
+      mkdirSync(dir);
+      await assertKeptInReadOnlyDir(env, join(dir, "index.json"));
+    },
+  );
+
+  test(
+    "index dir not writable: rejects with EACCES, previous index kept, nothing left behind",
+    { skip: process.getuid?.() === 0 },
+    async (t) => {
+      const env = setup(t);
+      await assertKeptInReadOnlyDir(env, env.output);
     },
   );
 

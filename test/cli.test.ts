@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -151,6 +151,18 @@ describe("main: --index-only", () => {
     assert.ok(existsSync(indexPathFor(config)));
   });
 
+  test("writes only the index file: no state, no store, no log events", async (t) => {
+    const { repo, home } = setup(t);
+    const env = envFor(home, { CODEGRAPH_BACKEND: "ladybug" });
+    const { d, logs, logger } = deps(env);
+    assert.equal(await main(["--index-only", repo], d), 0);
+    const config = resolveConfig(repo, env, os.homedir());
+    assert.deepEqual(readdirSync(config.indexDir), [basename(indexPathFor(config))]);
+    assert.equal(existsSync(config.store?.dir as string), false);
+    assert.deepEqual(logger.records, []);
+    assert.deepEqual(logs, []);
+  });
+
   test("indexer failure is fatal and leaves no output", async (t) => {
     const { base, repo, env } = setup(t);
     const out = join(base, "missing", "out.json");
@@ -166,6 +178,24 @@ describe("main: --index-only", () => {
     assert.equal(await main(["--index-only", join(base, "nope"), join(base, "o.json")], d), 1);
     assert.deepEqual(logs, [`Fatal: Not a directory: ${join(base, "nope")}`]);
   });
+});
+
+describe("main: not a directory", () => {
+  for (const [kind, path] of [
+    ["a missing path", "nope"],
+    ["a regular file", "repo/README.md"],
+  ]) {
+    for (const flags of [[], ["--sync"], ["--index-only"]]) {
+      test(`${flags[0] ?? "server start"} on ${kind} fails with one message and creates nothing`, async (t) => {
+        const { base, home, env } = setup(t);
+        const target = join(base, path);
+        const { d, logs } = deps(env);
+        assert.equal(await main([...flags, target], d), 1);
+        assert.deepEqual(logs, [`Fatal: Not a directory: ${target}`]);
+        assert.equal(existsSync(home), false);
+      });
+    }
+  }
 });
 
 describe("main: builtin indexer", () => {
@@ -349,6 +379,42 @@ describe("main: logging", () => {
     assert.deepEqual(
       logger.records.map((r) => r.event),
       ["index.build", "store.open", "store.reload", "sync"],
+    );
+  });
+
+  test("--sync reports the exact text and event fields, with and without a store", async (t) => {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    writeSampleRepo(repo);
+    t.after(() => closeStores());
+    const plain = deps(builtinEnv(base));
+    assert.equal(await main(["--sync", repo], plain.d), 0);
+    assert.equal(plain.logs.length, 1);
+    assert.equal(
+      plain.logs[0].replace(/in \d+ms/, "in Nms"),
+      `Indexed ${repo} as "r" in Nms: files=2 entities=9; no graph store configured (JSON only)`,
+    );
+    assert.deepEqual(
+      plain.logger.records.map((r) => [r.level, r.event, Object.keys(r.fields)]),
+      [
+        ["info", "index.build", ["files", "entities", "ms", "rssMB"]],
+        ["info", "sync", ["status", "reason", "ms"]],
+      ],
+    );
+    const stored = deps(builtinEnv(base, { CODEGRAPH_BACKEND: "ladybug" }));
+    assert.equal(await main(["--sync", repo], stored.d), 0);
+    assert.match(
+      stored.logs[0],
+      /^Indexed .* as "r" in \d+ms: files=2 entities=9; ladybug nodes=13 rels=\{("[A-Z_]+":\d+,?)+\}$/,
+    );
+    assert.deepEqual(
+      stored.logger.records.map((r) => [r.level, r.event, Object.keys(r.fields)]),
+      [
+        ["info", "index.build", ["files", "entities", "ms", "rssMB"]],
+        ["info", "store.open", ["kind", "ms"]],
+        ["info", "store.reload", ["ms", "nodes", "rels"]],
+        ["info", "sync", ["status", "reason", "ms", "nodes", "rels"]],
+      ],
     );
   });
 

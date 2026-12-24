@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -206,6 +206,16 @@ describe("tools", () => {
     assert.match((await text("index")).text, /\nstderr: syntax error in bad\.ts: /);
   });
 
+  test("index text is exactly the stdout/stderr summary, one line per syntax error", async (t) => {
+    const { text, repo } = await setup(t);
+    writeFiles(repo, { "bad.ts": "function (\n" });
+    const out = (await text("index")).text.replace(/ms=\d+/, "ms=N");
+    assert.match(
+      out,
+      /^Indexed\.\nstdout: files=3 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=N\nstderr: (syntax error in bad\.ts: [^\n]+\n?)+$/,
+    );
+  });
+
   test("index ignores arguments", async (t) => {
     const { text } = await setup(t);
     assert.equal((await text("index", { unexpected: true })).isError, false);
@@ -327,6 +337,19 @@ describe("tools", () => {
     assert.deepEqual(await text("list_file_entities", { path: "src/app.py" }), ok(APP_ENTITIES));
   });
 
+  for (const backend of ["none", "ladybug"]) {
+    test(`index on a missing path or a file (backend ${backend}) creates nothing`, async (t) => {
+      const base = tempDir(t);
+      writeFiles(base, { "file.txt": "x\n" });
+      for (const target of [join(base, "nope"), join(base, "file.txt")]) {
+        const config = configFor(target, join(base, "home"), { CODEGRAPH_BACKEND: backend });
+        const r = await callTool(config, "index", {});
+        assert.deepEqual(r, { content: [{ type: "text", text: `Error: Not a directory: ${target}` }], isError: true });
+      }
+      assert.equal(existsSync(join(base, "home")), false);
+    });
+  }
+
   test("re-index reflects added, changed and deleted files (no stale cache)", async (t) => {
     const { text, repo } = await setup(t);
     await text("index");
@@ -417,6 +440,7 @@ describe("graph tools over an embedded store", () => {
     const indexed = await text("index");
     assert.equal(indexed.isError, false);
     assert.match(indexed.text, /^Indexed \(forced\) in \d+ms: files=2 entities=9\nGraph store: nodes=13 /);
+    assert.match(indexed.text, /\nGraph store: nodes=13( [A-Z_]+=\d+)+$/);
 
     const found = await text("find_entity", { name: "run" });
     assert.equal(found.isError, false);

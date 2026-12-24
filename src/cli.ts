@@ -1,8 +1,7 @@
-import { existsSync, statSync } from "node:fs";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { type Config, parseCli } from "./config.ts";
 import { UsageError } from "./contracts/errors.ts";
-import { runIndexer } from "./indexer.ts";
+import { assertDirectory, runIndexer } from "./indexer.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
 import { createServer } from "./server.ts";
 import { closeStores, openStore } from "./stores.ts";
@@ -64,9 +63,7 @@ export async function main(argv: readonly string[], deps: MainDeps): Promise<num
       return 0;
     }
 
-    if (!existsSync(config.directory) || !statSync(config.directory).isDirectory()) {
-      throw new Error(`Not a directory: ${config.directory}`);
-    }
+    assertDirectory(config.directory);
     const server = createServer(config, { store: (c) => openStore(c, logger), logger });
     let stopped = false;
     const stop = (reason: string): void => {
