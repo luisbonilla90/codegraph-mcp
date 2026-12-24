@@ -26,12 +26,38 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
+const exitCleanups = new Set<() => void>();
+let exitHooked = false;
+
+function runExitCleanups(): void {
+  for (const cleanup of exitCleanups) {
+    try {
+      cleanup();
+    } catch {
+      // best effort: the others must still run
+    }
+  }
+}
+
+/**
+ * Runs the synchronous `cleanup` if the process exits (`process.exit` skips pending `finally` blocks)
+ * before the returned function unregisters it.
+ */
+export function onExit(cleanup: () => void): () => void {
+  if (!exitHooked) process.once("exit", runExitCleanups);
+  exitHooked = true;
+  exitCleanups.add(cleanup);
+  return () => {
+    exitCleanups.delete(cleanup);
+  };
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Runs `fn` holding an exclusive lock file. Stale locks (dead pid or too old) are broken. The lock
- * holds a unique token (`<pid>:<hex>`), is released only while it still holds ours, and has its
- * mtime refreshed every `heartbeatMs` so a live holder is never judged too old.
+ * holds a unique token (`<pid>:<hex>`), is released (also on process exit) only while it still holds
+ * ours, and has its mtime refreshed every `heartbeatMs` so a live holder is never judged too old.
  */
 export async function withLock<T>(
   lockPath: string,
@@ -79,15 +105,20 @@ export async function withLock<T>(
     }
   }, heartbeatMs);
   beat.unref();
-  try {
-    return await fn();
-  } finally {
-    clearInterval(beat);
+  const release = () => {
     try {
       if (readFileSync(lockPath, "utf-8") === token) rmSync(lockPath, { force: true });
     } catch {
       // already gone
     }
+  };
+  const unregister = onExit(release);
+  try {
+    return await fn();
+  } finally {
+    clearInterval(beat);
+    release();
+    unregister();
   }
 }
 
