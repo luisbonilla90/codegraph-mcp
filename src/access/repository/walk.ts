@@ -33,24 +33,29 @@ export function isExcludedDirectory(name: string): boolean {
 }
 
 export const MAX_FILE_BYTES = 1024 * 1024;
-/** A line this long in the first bytes of a file marks it as bundled/minified output. */
+/** Lines longer than this count as long; a file mostly made of them is bundled/minified output. */
 export const MINIFIED_LINE_CHARS = 1000;
-/** How many first bytes of a file are checked for minified lines. */
+/** How many first bytes of a file are checked to tell whether it is minified. */
 export const SNIFF_BYTES = 64 * 1024;
 
 export type WalkResult = { files: SourceFile[]; skipped: Skipped[]; source: "git" | "fs" };
 
-/** True when the buffer contains a line longer than MINIFIED_LINE_CHARS. */
+/**
+ * True when lines longer than MINIFIED_LINE_CHARS (newline not counted) hold more than half of the
+ * bytes of the buffer, so one long string in a normal source file does not drop the whole file.
+ */
 export function looksMinifiedBuffer(buf: Buffer): boolean {
-  let run = 0;
-  for (let i = 0; i < buf.length; i++) {
-    if (buf[i] === 10) run = 0;
-    else if (++run > MINIFIED_LINE_CHARS) return true;
+  let inLongLines = 0;
+  let start = 0;
+  for (let i = 0; i <= buf.length; i++) {
+    if (i < buf.length && buf[i] !== 10) continue;
+    if (i - start > MINIFIED_LINE_CHARS) inLongLines += i - start;
+    start = i + 1;
   }
-  return false;
+  return inLongLines * 2 > buf.length;
 }
 
-/** True when the first bytes contain a line longer than MINIFIED_LINE_CHARS. */
+/** looksMinifiedBuffer over the first SNIFF_BYTES of a file; false when it cannot be read. */
 export function looksMinified(path: string): boolean {
   let fd: number | undefined;
   try {

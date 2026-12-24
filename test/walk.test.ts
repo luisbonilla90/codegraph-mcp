@@ -14,6 +14,13 @@ import {
 } from "../src/access/repository/walk.ts";
 import { tempDir, writeFiles } from "./helpers.ts";
 
+/** A normal source file with one long string: long lines hold less than half of its bytes. */
+const LONG_STRING_SOURCE = [
+  ...Array.from({ length: 100 }, (_, i) => `export const v${i} = ${i};`),
+  `export const description = "${"d".repeat(1500)}";`,
+  "",
+].join("\n");
+
 const FILES: Record<string, string> = {
   "src/a.ts": "export const a = 1;\n",
   "src/b.jsx": "export const B = () => null;\n",
@@ -259,6 +266,20 @@ describe("walkSources", () => {
     );
   });
 
+  test("one long string among normal lines is indexed, a bundle with a licence header is not", (t) => {
+    const root = tempDir(t);
+    writeFiles(root, {
+      "tool.ts": LONG_STRING_SOURCE,
+      "bundle.js": `/*! licence */\n// header\n${"var a=1;".repeat(1000)}\n`,
+    });
+    const r = walkSources(root, false);
+    assert.deepEqual(
+      r.files.map((f) => f.rel),
+      ["tool.ts"],
+    );
+    assert.deepEqual(r.skipped, [{ rel: "bundle.js", reason: "minified" }]);
+  });
+
   test("looksMinified", (t) => {
     const root = tempDir(t);
     writeFiles(root, { "a.js": "short\nlines\n", "b.js": "z".repeat(MINIFIED_LINE_CHARS + 5) });
@@ -274,6 +295,22 @@ describe("walkSources", () => {
       looksMinifiedBuffer(Buffer.from(`${"z".repeat(MINIFIED_LINE_CHARS)}\n${"z".repeat(MINIFIED_LINE_CHARS)}`)),
       false,
     );
+  });
+
+  test("looksMinifiedBuffer: minified only when long lines hold more than half of the bytes", () => {
+    const long = "z".repeat(MINIFIED_LINE_CHARS + 1);
+    // the two newlines and the short line add up to as many bytes as the long line
+    const half = `${long}\n${"a".repeat(long.length - 2)}\n`;
+    assert.equal(Buffer.byteLength(half), long.length * 2);
+    assert.equal(looksMinifiedBuffer(Buffer.from(half)), false);
+    assert.equal(looksMinifiedBuffer(Buffer.from(half.slice(0, -1))), true);
+    // several long lines add up, and the last one counts without a newline
+    assert.equal(looksMinifiedBuffer(Buffer.from(`${"a\n".repeat(600)}${long}\n${long}`)), true);
+    assert.equal(looksMinifiedBuffer(Buffer.from(`${"a\n".repeat(600)}${long}`)), false);
+  });
+
+  test("looksMinifiedBuffer: an empty buffer is not minified", () => {
+    assert.equal(looksMinifiedBuffer(Buffer.alloc(0)), false);
   });
 
   test("classifyPath", () => {
