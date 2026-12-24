@@ -1,16 +1,13 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { type Config, indexPathFor } from "./config.ts";
+import type { Config } from "./config.ts";
 import { BaseError, NotFoundError, QueryError, UnsafeQueryError } from "./contracts/errors.ts";
 import type { IndexStats } from "./contracts/graph.ts";
-import type { GraphStore } from "./contracts/store.ts";
 import { diffVsBase } from "./diff-tool.ts";
-import { listEntityRelationships, listFileEntities, loadGraph } from "./graph.ts";
 import { summarize } from "./indexer.ts";
-import { type LogFields, NOOP_LOGGER, errorFields, hashQuery, logEvent } from "./logger.ts";
-import { cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "./queries.ts";
-import { openStore } from "./stores.ts";
+import { type LogFields, errorFields, hashQuery, logEvent } from "./logger.ts";
+import { type Manager, createManager, defaultServerDeps } from "./managers/codegraph-manager.ts";
 import { type ServerDeps, type SyncResult, ensureFresh, syncDeps } from "./sync.ts";
 
 export type { ServerDeps };
@@ -68,7 +65,7 @@ type ToolInput = Tool["inputSchema"];
 
 const toInputSchema = (schema: z.ZodType): ToolInput => z.toJSONSchema(schema, { target: "draft-7" }) as ToolInput;
 
-type ToolCtx = { config: Config; deps: ServerDeps; name: string; meta: ToolMeta };
+type ToolCtx = { config: Config; deps: ServerDeps; manager: Manager; name: string; meta: ToolMeta };
 type ToolDef = {
   name: string;
   description: string;
@@ -93,10 +90,9 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Provides a list of all entities within a specified file. Returns a list of entities, including their names, types (e.g., Function, Class, Import), and locations (start and end lines). Use this to explore the contents of a file.",
     inputSchema: toInputSchema(ListFileEntitiesArgsSchema),
-    run: async (args, { config, deps, name }) => {
+    run: async (args, { manager, name }) => {
       const a = parse(ListFileEntitiesArgsSchema, name, args);
-      await ensureFresh(config, {}, syncDeps(deps));
-      return text(JSON.stringify(listFileEntities(loadGraph(indexPathFor(config)), a.path), null, 2));
+      return text(JSON.stringify(await manager.listFileEntities(a.path), null, 2));
     },
   },
   {
@@ -104,10 +100,9 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Lists the relationships (Calls, Inheritance, Implementations) of a specify entity. Returns details about the related entities (source and target) and the type of relationship. Use this to understand how an entity interacts with other parts of the code.",
     inputSchema: toInputSchema(ListEntityRelationshipsArgsSchema),
-    run: async (args, { config, deps, name }) => {
+    run: async (args, { manager, name }) => {
       const a = parse(ListEntityRelationshipsArgsSchema, name, args);
-      await ensureFresh(config, {}, syncDeps(deps));
-      return text(JSON.stringify(listEntityRelationships(loadGraph(indexPathFor(config)), a.path, a.name), null, 2));
+      return text(JSON.stringify(await manager.listEntityRelationships(a.path, a.name), null, 2));
     },
   },
   {
@@ -115,9 +110,9 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Code graph: find functions/classes/methods/types by name or qualified name (Class.method) across the repo. Returns file, line range, kind, size (loc), cyclomatic complexity, fan-in/out and whether it is exported. Use instead of grep to locate a symbol.",
     inputSchema: toInputSchema(FindEntityArgsSchema),
-    run: async (args, { config, deps, name }) => {
+    run: async (args, { manager, name }) => {
       const a = parse(FindEntityArgsSchema, name, args);
-      return json(await withGraph(config, deps, (g, repo) => findEntity(g, repo, a.name)));
+      return json(await manager.findEntity(a.name));
     },
   },
   {
@@ -125,11 +120,9 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. Call before editing shared code.",
     inputSchema: toInputSchema(ImpactArgsSchema),
-    run: async (args, { config, deps, name }) => {
+    run: async (args, { manager, name }) => {
       const a = parse(ImpactArgsSchema, name, args);
-      return json(
-        await withGraph(config, deps, (g, repo) => impact(g, repo, [{ path: a.path, name: a.name }], a.depth ?? 3)),
-      );
+      return json(await manager.impact([{ path: a.path, name: a.name }], a.depth ?? 3));
     },
   },
   {
@@ -137,13 +130,9 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Code graph: what an entity (or file) depends on — callees, referenced types, base classes (transitively), imported files and external packages. Use to understand context before modifying or moving code.",
     inputSchema: toInputSchema(DependenciesArgsSchema),
-    run: async (args, { config, deps, name }) => {
+    run: async (args, { manager, name }) => {
       const a = parse(DependenciesArgsSchema, name, args);
-      return json(
-        await withGraph(config, deps, (g, repo) =>
-          dependencies(g, repo, [{ path: a.path, name: a.name }], a.depth ?? 2),
-        ),
-      );
+      return json(await manager.dependencies([{ path: a.path, name: a.name }], a.depth ?? 2));
     },
   },
   {
@@ -151,9 +140,9 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Code graph: estimate the size/risk of a change touching the given targets. Returns raw signals (dependents, files, modules crossed, exported API, complexity, test coverage, git churn, hidden co-change coupling), an uncalibrated S/M/L/XL size with reasons, and the tests to run. Call when planning a feature or bugfix.",
     inputSchema: toInputSchema(EstimateArgsSchema),
-    run: async (args, { config, deps, name }) => {
+    run: async (args, { manager, name }) => {
       const a = parse(EstimateArgsSchema, name, args);
-      return json(await withGraph(config, deps, (g, repo) => estimateChange(g, repo, a.targets, a.depth ?? 3)));
+      return json(await manager.estimateChange(a.targets, a.depth ?? 3));
     },
   },
   {
@@ -161,9 +150,9 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Code graph: test files that exercise an entity or file (via calls, references or imports). Use to pick which tests to run after a change.",
     inputSchema: toInputSchema(TestsForArgsSchema),
-    run: async (args, { config, deps, name }) => {
+    run: async (args, { manager, name }) => {
       const a = parse(TestsForArgsSchema, name, args);
-      return json(await withGraph(config, deps, (g, repo) => testsFor(g, repo, [{ path: a.path, name: a.name }])));
+      return json(await manager.testsFor([{ path: a.path, name: a.name }]));
     },
   },
   {
@@ -171,10 +160,10 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Code graph: run a read-only Cypher query on the embedded LadybugDB graph of this repo (writes, LOAD/COPY/INSTALL, settings and procedures other than show_tables/table_info are rejected; 10 s timeout, 200 rows). $repo is bound to this repo. Nodes: a single :CodeNode table (filter on kind: File/Function/Method/Class/Interface/Type/Enum/Folder) with properties id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, exported, fanIn, fanOut, isTest, testEntry (runnable test file), commits, churn; :CodeRepo {id, path, head}. Relationships: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, OVERRIDES, IMPORTS, CO_CHANGES {count}. Python v1 caveats: no type inference (x.m(), self.a.m() unresolved), no re-exports via __init__, import roots are repo and src/ only. Caveats: fanIn/fanOut count only calls and references (not inheritance), are null on File nodes and fanIn includes test callers; CO_CHANGES needs git history.",
     inputSchema: toInputSchema(CypherArgsSchema),
-    run: async (args, { config, deps, name, meta }) => {
+    run: async (args, { manager, name, meta }) => {
       const a = parse(CypherArgsSchema, name, args);
       Object.assign(meta, hashQuery(a.query));
-      const rows = await withGraph(config, deps, (g, repo) => cypherRead(g, repo, a.query, a.params ?? {}));
+      const rows = await manager.cypherRead(a.query, a.params ?? {});
       Object.assign(meta, { guard: "accepted", rows: rows.length, truncated: rows.length >= CYPHER_MAX_ROWS });
       return json(rows);
     },
@@ -193,7 +182,6 @@ const TOOL_TABLE: ToolDef[] = [
 
 /** What ListTools advertises: derived from the table, so listing and dispatch cannot drift apart. */
 export const TOOLS = TOOL_TABLE.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
-const defaultServerDeps: ServerDeps = { store: openStore, logger: NOOP_LOGGER };
 
 /** What a tool call reveals to the log: counts and a query hash, never the query, its rows or any source. */
 type ToolMeta = { rows?: number; truncated?: boolean; guard?: "accepted" | "rejected"; hash?: string; length?: number };
@@ -209,20 +197,6 @@ function parse<T>(schema: z.ZodType<T>, tool: string, args: unknown): T {
   const parsed = schema.safeParse(args ?? {});
   if (!parsed.success) throw new Error(`Invalid arguments for ${tool}: ${parsed.error}`);
   return parsed.data;
-}
-
-export const NO_STORE_MESSAGE =
-  "Graph store disabled (CODEGRAPH_BACKEND=none): unset it or set CODEGRAPH_BACKEND=ladybug to enable the graph tools.";
-
-/** Brings the graph up to date, then runs `fn` against the configured store (reused across calls). */
-async function withGraph<T>(
-  config: Config,
-  deps: ServerDeps,
-  fn: (g: GraphStore, repo: string) => Promise<T>,
-): Promise<T> {
-  if (!config.store) throw new Error(NO_STORE_MESSAGE);
-  await ensureFresh(config, {}, syncDeps(deps));
-  return fn(await deps.store(config.store), config.repoId);
 }
 
 const json = (value: unknown): ToolResult => text(JSON.stringify(value, null, 1));
@@ -267,7 +241,7 @@ async function runTool(
   try {
     const tool = TOOL_TABLE.find((t) => t.name === name);
     if (!tool) return text(`Unknown tool: ${name}`, true);
-    return await tool.run(toolArgs, { config, deps, name, meta });
+    return await tool.run(toolArgs, { config, deps, manager: createManager(config, deps), name, meta });
   } catch (error) {
     // A cypher_read error can echo the query (guard, parser): log its class and the query hash only.
     // Domain errors (not found, query, base) carry safe messages. Any other error (store, unknown) may embed

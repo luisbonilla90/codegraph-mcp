@@ -20,7 +20,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
     clients: ["index.ts", "cli.ts", "server.ts"],
   },
   manager: {
-    manager: ["sync.ts", "diff-tool.ts", "indexer.ts", "base-index.ts"],
+    manager: ["managers/codegraph-manager.ts", "sync.ts", "diff-tool.ts", "indexer.ts", "base-index.ts"],
   },
   engines: {
     indexing: [
@@ -39,12 +39,12 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
       "py-indexer/grammar.ts",
       "index-common.ts",
     ],
-    analysis: ["queries.ts"],
+    analysis: ["graph.ts", "queries.ts"],
     diff: ["diff.ts"],
   },
   access: {
     "graph-store": ["ladybug.ts", "stores.ts", "projection.ts", "query-guard.ts"],
-    index: ["graph.ts", "access/index-access.ts"],
+    index: ["access/index-access.ts"],
     repository: ["git.ts", "walk.ts", "base.ts", "access/repository-access.ts"],
   },
   utilities: {
@@ -66,12 +66,7 @@ const MAY_IMPORT: Record<Layer, Layer[]> = {
 };
 
 // Known violations. This list may only shrink: never add an entry to make a change pass.
-const BASELINE: string[] = [
-  "cli.ts -> stores.ts",
-  "server.ts -> graph.ts",
-  "server.ts -> queries.ts",
-  "server.ts -> stores.ts",
-];
+const BASELINE: string[] = ["cli.ts -> stores.ts"];
 
 // The src files that import each external package.
 const PACKAGES: Record<string, string[]> = {
