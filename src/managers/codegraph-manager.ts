@@ -1,21 +1,27 @@
-import { loadGraph } from "../access/index-access.ts";
-import { type Config, indexPathFor } from "../config.ts";
+import { indexPathFor, loadGraph } from "../access/index-access.ts";
+import type { Config } from "../config.ts";
 import type { Graph } from "../contracts/graph.ts";
 import type { GraphStore } from "../contracts/store.ts";
 import { listEntityRelationships, listFileEntities } from "../graph.ts";
-import { NOOP_LOGGER } from "../logger.ts";
+import { assertDirectory, runIndexer } from "../indexer.ts";
+import { type Logger, NOOP_LOGGER } from "../logger.ts";
 import { type Target, cypherRead, dependencies, estimateChange, findEntity, impact, testsFor } from "../queries.ts";
-import { openStore } from "../stores.ts";
+import { closeStores, openStore } from "../stores.ts";
 import { type ServerDeps, ensureFresh, syncDeps } from "../sync.ts";
 
-export const defaultServerDeps: ServerDeps = { store: openStore, logger: NOOP_LOGGER };
+/** Server dependencies whose stores log through `logger`. */
+export function serverDeps(logger: Logger): ServerDeps {
+  return { store: (c) => openStore(c, logger), logger };
+}
+
+export const defaultServerDeps: ServerDeps = serverDeps(NOOP_LOGGER);
 
 export const NO_STORE_MESSAGE =
   "Graph store disabled (CODEGRAPH_BACKEND=none): unset it or set CODEGRAPH_BACKEND=ladybug to enable the graph tools.";
 
 export type Manager = ReturnType<typeof createManager>;
 
-/** The query use cases: each brings the graph up to date and then asks an engine. */
+/** The use cases: startup check, indexing, shutdown and the queries (bring the graph up to date, then ask an engine). */
 export function createManager(config: Config, deps: ServerDeps) {
   /** The JSON index, up to date; works without a graph store. */
   async function freshIndex(): Promise<Graph> {
@@ -31,6 +37,12 @@ export function createManager(config: Config, deps: ServerDeps) {
   }
 
   return {
+    checkDirectory: () => assertDirectory(config.directory),
+    /** Re-indexes (and reloads the store) even when nothing changed. */
+    index: () => ensureFresh(config, { force: true }, syncDeps(deps)),
+    /** Writes only the JSON index, to `output` or to the repo's own index. */
+    indexTo: (output?: string) => runIndexer(config, output),
+    close: () => closeStores(),
     listFileEntities: async (path: string) => listFileEntities(await freshIndex(), path),
     listEntityRelationships: async (path: string, name: string) =>
       listEntityRelationships(await freshIndex(), path, name),

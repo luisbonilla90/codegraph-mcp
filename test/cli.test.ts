@@ -6,8 +6,9 @@ import { describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { indexPathFor } from "../src/access/index-access.ts";
 import { type MainDeps, type ShutdownReason, main } from "../src/cli.ts";
-import { type Config, USAGE, indexPathFor, resolveConfig } from "../src/config.ts";
+import { type Config, USAGE, resolveConfig } from "../src/config.ts";
 import type { LogFields, Logger } from "../src/logger.ts";
 import { closeStores, openStore } from "../src/stores.ts";
 import { envFor, fileMode, readJson, tempDir, writeSampleRepo } from "./helpers.ts";
@@ -484,7 +485,12 @@ describe("main: order of effects", () => {
   }
 
   /** Opens the store main will reuse and records when it is closed. */
-  async function watchStore(t: { mock: typeof import("node:test").mock }, repo: string, env: Record<string, string>, steps: string[]) {
+  async function watchStore(
+    t: { mock: typeof import("node:test").mock },
+    repo: string,
+    env: Record<string, string>,
+    steps: string[],
+  ) {
     const config = resolveConfig(repo, env, os.homedir());
     assert.ok(config.store);
     const store = await openStore(config.store);

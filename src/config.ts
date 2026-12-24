@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, join, normalize, resolve } from "node:path";
 import { UsageError } from "./contracts/errors.ts";
@@ -32,7 +31,8 @@ export type Config = {
 
 export type Cli =
   | { mode: "server"; config: Config }
-  | { mode: "index-only"; config: Config; output: string }
+  /** `output` absent = the repo's own index. */
+  | { mode: "index-only"; config: Config; output?: string }
   | { mode: "sync"; config: Config };
 
 export const BACKENDS = ["ladybug", "none"] as const;
@@ -108,8 +108,8 @@ export function parseCli(argv: readonly string[], env: Record<string, string | u
   if (argv[0] === "--index-only") {
     if (argv.length !== 2 && argv.length !== 3) throw new UsageError(USAGE);
     const config = resolveConfig(argv[1], env, homedir);
-    const output = argv.length === 3 ? absolute(argv[2], homedir) : indexPathFor(config);
-    return { mode: "index-only", config, output };
+    const output = argv.length === 3 ? { output: absolute(argv[2], homedir) } : {};
+    return { mode: "index-only", config, ...output };
   }
   if (argv[0] === "--sync") {
     if (argv.length !== 2) throw new UsageError(USAGE);
@@ -117,13 +117,4 @@ export function parseCli(argv: readonly string[], env: Record<string, string | u
   }
   if (argv.length !== 1 || argv[0].startsWith("--")) throw new UsageError(USAGE);
   return { mode: "server", config: resolveConfig(argv[0], env, homedir) };
-}
-
-export function repoHash(directory: string): string {
-  return createHash("sha256").update(directory).digest("hex").slice(0, 32);
-}
-
-/** One index file per repo, named by hash of the absolute path (doesn't leak the path in the filename). */
-export function indexPathFor(config: Pick<Config, "directory" | "indexDir">): string {
-  return join(config.indexDir, `${repoHash(config.directory)}.json`);
 }

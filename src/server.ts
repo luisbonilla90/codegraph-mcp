@@ -8,7 +8,7 @@ import { diffVsBase } from "./diff-tool.ts";
 import { summarize } from "./indexer.ts";
 import { type LogFields, errorFields, hashQuery, logEvent } from "./logger.ts";
 import { type Manager, createManager, defaultServerDeps } from "./managers/codegraph-manager.ts";
-import { type ServerDeps, type SyncResult, ensureFresh, syncDeps } from "./sync.ts";
+import type { ServerDeps, SyncResult } from "./sync.ts";
 
 export type { ServerDeps };
 
@@ -78,8 +78,8 @@ const TOOL_TABLE: ToolDef[] = [
     name: "index",
     description: "Indexes the codebase to create a graph of entities and relationships.",
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false } as ToolInput,
-    run: async (_args, { config, deps }) => {
-      const r = await ensureFresh(config, { force: true }, syncDeps(deps));
+    run: async (_args, { config, manager }) => {
+      const r = await manager.index();
       if (config.store) return text(syncSummary(r));
       const { stdout, stderr } = summarize(r.stats as IndexStats); // a forced sync always re-indexes
       return text(`Indexed.\nstdout: ${stdout}\nstderr: ${stderr}`);

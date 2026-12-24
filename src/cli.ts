@@ -1,11 +1,9 @@
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { type Config, parseCli } from "./config.ts";
 import { UsageError } from "./contracts/errors.ts";
-import { assertDirectory, runIndexer } from "./indexer.ts";
 import { type Logger, NOOP_LOGGER, logEvent } from "./logger.ts";
+import { createManager, serverDeps } from "./managers/codegraph-manager.ts";
 import { createServer } from "./server.ts";
-import { closeStores, openStore } from "./stores.ts";
-import { defaultSyncDeps, ensureFresh } from "./sync.ts";
 
 export type MainDeps = {
   env: Record<string, string | undefined>;
@@ -34,23 +32,21 @@ export async function main(argv: readonly string[], deps: MainDeps): Promise<num
     const cli = parseCli(argv, deps.env, deps.homedir);
     const { config } = cli;
     logger = deps.createLogger(config);
+    const services = serverDeps(logger);
+    const manager = createManager(config, services);
 
     if (cli.mode === "index-only") {
-      await runIndexer(config, cli.output);
+      await manager.indexTo(cli.output);
       logger.close();
       return 0;
     }
 
     if (cli.mode === "sync") {
-      let r: Awaited<ReturnType<typeof ensureFresh>>;
+      let r: Awaited<ReturnType<typeof manager.index>>;
       try {
-        r = await ensureFresh(
-          config,
-          { force: true },
-          { ...defaultSyncDeps, store: (c) => openStore(c, logger), logger },
-        );
+        r = await manager.index();
       } finally {
-        await closeStores();
+        await manager.close();
         logger.close();
       }
       const p = r.projection;
@@ -63,8 +59,8 @@ export async function main(argv: readonly string[], deps: MainDeps): Promise<num
       return 0;
     }
 
-    assertDirectory(config.directory);
-    const server = createServer(config, { store: (c) => openStore(c, logger), logger });
+    manager.checkDirectory();
+    const server = createServer(config, services);
     let stopped = false;
     const stop = (reason: string): void => {
       if (stopped) return;
@@ -75,7 +71,7 @@ export async function main(argv: readonly string[], deps: MainDeps): Promise<num
     server.onclose = () => stop("transport-closed");
     deps.onShutdown(async (reason) => {
       stop(reason);
-      await closeStores();
+      await manager.close();
     });
     await deps.connect(server);
     logEvent(logger, "info", "server.start", {
