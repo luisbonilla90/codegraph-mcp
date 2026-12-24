@@ -295,6 +295,46 @@ describe("diff_vs_base tool", () => {
     assert.equal(res?.fields.ok, true);
   });
 
+  test("logs an exact event sequence: the base index is built, then cached", async (t) => {
+    const { repo, config, deps, records } = setup(t);
+    branchOff(repo);
+    const sha = repo.git("rev-parse", "main").trim();
+    const summary = () => records.map((x) => [x.level, x.event]);
+    const fieldsOf = (event: string) => records.find((x) => x.event === event)?.fields ?? {};
+    const diffFields = ["baseCached", "baseMs", "dirty", "onBase", "truncated", "ms"];
+
+    await call(config, deps, {});
+    assert.deepEqual(summary(), [
+      ["debug", "tool.call"],
+      ["info", "index.build"],
+      ["info", "store.open"],
+      ["info", "store.reload"],
+      ["info", "sync"],
+      ["info", "index.build"],
+      ["info", "diff"],
+      ["info", "tool.result"],
+    ]);
+    assert.deepEqual(
+      records.filter((x) => x.event === "index.build").map((x) => x.fields.base),
+      [undefined, true],
+    );
+    assert.deepEqual(Object.keys(fieldsOf("diff")), diffFields);
+    assert.equal(fieldsOf("diff").baseCached, false);
+
+    records.length = 0;
+    await call(config, deps, {});
+    assert.deepEqual(summary(), [
+      ["debug", "tool.call"],
+      ["debug", "sync"],
+      ["debug", "base.cache.hit"],
+      ["info", "diff"],
+      ["info", "tool.result"],
+    ]);
+    assert.deepEqual(fieldsOf("base.cache.hit"), { sha });
+    assert.deepEqual(Object.keys(fieldsOf("diff")), diffFields);
+    assert.equal(fieldsOf("diff").baseCached, true);
+  });
+
   test("git errors pass through; invalid arguments are errors", async (t) => {
     const { repo, config, deps } = setup(t);
     const message = async (args: unknown) => {
