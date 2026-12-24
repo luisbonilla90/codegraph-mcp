@@ -33,6 +33,8 @@ El servidor indexa una sola carpeta, fijada al arrancar. Una rama abierta en otr
 - Con `--separate-git-dir` (o en un submódulo), un servidor configurado sobre un worktree enlazado no encuentra el
   árbol principal.
 - Un servidor anterior ignora `worktree` y responde sobre su raíz; se reconoce porque falta la línea `codegraph:`.
+- `commit` y `dirty` se leen justo después de la consulta: si otro proceso reindexa en ese momento, pueden describir el
+  índice nuevo. Afecta a la primera línea, no a los resultados.
 - Calcular `dirty` lee todos los archivos indexados en cada reindexado, y suma un `git ls-tree`.
 - La comprobación de borrado mira que siga el `.git` del worktree: un borrado aún en curso puede no verse.
 - En un repo sin commits, bare o con saltos de línea en la ruta se usa un proceso `git` por dato.

@@ -19,8 +19,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { closeStores, openStore } from "../src/access/graph-store/stores.ts";
 import { indexPathFor, worktreeLocation } from "../src/access/index-access.ts";
+import { listWorktrees } from "../src/access/repository/worktrees.ts";
 import { TOOLS, callTool, createServer } from "../src/clients/server.ts";
 import { ensureBaseIndex } from "../src/managers/base-index.ts";
+import { useRoot } from "../src/managers/roots.ts";
 import { resetFreshness } from "../src/managers/sync.ts";
 import type { Config } from "../src/utilities/config.ts";
 import { type Logger, NOOP_LOGGER } from "../src/utilities/logger.ts";
@@ -419,6 +421,24 @@ describe("cleanup", () => {
     assert.equal(existsSync(at.indexDir), false);
     rmSync(`${at.lockBase}.lock`);
     assert.deepEqual(await pending, ["one_fn"]);
+  });
+
+  test("re-checks under the locks: keeps a worktree registered after the call read the list", async (t) => {
+    const { add, git, config } = await setup(t);
+    // The call's list, read before `two` and `three` were registered: cleanup sees both as unregistered.
+    const stale = await listWorktrees(config.directory);
+    const [two, three] = [add("two"), add("three")];
+    const folders = [two, three].map((root) => locationOf(config, root).indexDir);
+    for (const folder of folders) mkdirSync(folder, { recursive: true });
+    git("worktree", "remove", "--force", three);
+    const cleanUp = () =>
+      useRoot(config, { target: config, list: async () => stale }, true, NOOP_LOGGER, async () => undefined);
+
+    await cleanUp();
+    assert.deepEqual(folders.map(existsSync), [true, false], "two is registered again, three is not");
+    git("worktree", "remove", "--force", two);
+    await cleanUp();
+    assert.equal(existsSync(folders[0]), false);
   });
 
   test("a removed index is rebuilt at once, ignoring the recent freshness check", async (t) => {

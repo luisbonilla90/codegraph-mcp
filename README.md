@@ -150,6 +150,7 @@ codegraph: {"root":"/path/to/repo","branch":"main","commit":"<sha>","dirty":fals
 - `branch` is null on a detached HEAD. `commit` and `dirty` describe the index consulted: its HEAD, and whether
   indexed source files differed from it when it was built (a change to a file codegraph does not index leaves `dirty`
   false). `diff_vs_base` reports its own `head.dirty`, computed at query time. Both are null outside git.
+  They are read right after the query: if another process re-indexes at that moment, they can describe the newer index.
 - `otherWorktrees` counts the other worktrees; null when git's list could not be read completely.
 - `notice` appears when `worktree` was not passed and there are (or may be) other worktrees.
 - Without this line, no worktree was examined: invalid arguments, an invalid `worktree`, or a server too old to know the
