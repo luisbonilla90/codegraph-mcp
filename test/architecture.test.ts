@@ -33,6 +33,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
       "managers/diff-tool.ts",
       "managers/indexer.ts",
       "managers/base-index.ts",
+      "managers/roots.ts",
     ],
   },
   engines: {
@@ -70,6 +71,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
       "access/repository/walk.ts",
       "access/repository/base.ts",
       "access/repository/repository-access.ts",
+      "access/repository/worktrees.ts",
     ],
   },
   utilities: {

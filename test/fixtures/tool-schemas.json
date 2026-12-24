@@ -5,7 +5,12 @@
       "description": "Indexes the codebase to create a graph of entities and relationships.",
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
+          }
+        },
         "required": [],
         "additionalProperties": false
       }
@@ -20,6 +25,10 @@
           "path": {
             "type": "string",
             "description": "relative path of the file"
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "required": ["path"],
@@ -40,6 +49,10 @@
           "name": {
             "type": "string",
             "description": "name of entity"
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "required": ["path", "name"],
@@ -57,6 +70,10 @@
             "type": "string",
             "minLength": 1,
             "description": "entity name or qualified name (exact; falls back to substring)"
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "required": ["name"],
@@ -83,6 +100,10 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 5
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "required": ["path"],
@@ -109,6 +130,10 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 5
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "required": ["path"],
@@ -148,6 +173,10 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 5
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "required": ["targets"],
@@ -168,6 +197,10 @@
           "name": {
             "description": "entity name or qualified name (Class.method); omit to target the whole file",
             "type": "string"
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "required": ["path"],
@@ -192,6 +225,10 @@
               "type": "string"
             },
             "additionalProperties": {}
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "required": ["query"],
@@ -216,6 +253,10 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 500
+          },
+          "worktree": {
+            "type": "string",
+            "description": "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined."
           }
         },
         "additionalProperties": false

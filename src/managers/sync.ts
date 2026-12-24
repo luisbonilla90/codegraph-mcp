@@ -4,6 +4,7 @@ import {
   type IndexState,
   STATE_VERSION,
   ensureIndexDir,
+  ensureLockDir,
   indexExists,
   indexPathFor,
   readState,
@@ -11,6 +12,7 @@ import {
   writeState,
 } from "../access/index-access.ts";
 import { gitHead, readHistory } from "../access/repository/git.ts";
+import { workTreeDirty } from "../access/repository/repository-access.ts";
 import { walkSources } from "../access/repository/walk.ts";
 import type { IndexStats } from "../contracts/graph.ts";
 import type { GraphStore } from "../contracts/store.ts";
@@ -75,10 +77,12 @@ export function ensureFresh(
   options: { force?: boolean; recheck?: boolean } = {},
   deps: SyncDeps = defaultDeps,
 ): Promise<SyncResult> {
-  const key = config.directory;
+  const key = `${config.indexDir}\0${config.directory}`;
   const running = inFlight.get(key);
   if (running && !options.force) return running;
-  if (!options.force && !options.recheck && deps.now() - (lastCheck.get(key) ?? 0) < CHECK_INTERVAL_MS) {
+  // A worktree's index may have been removed by another process's cleanup since the last check.
+  const removed = config.lockBase !== undefined && !indexExists(config);
+  if (!removed && !options.force && !options.recheck && deps.now() - (lastCheck.get(key) ?? 0) < CHECK_INTERVAL_MS) {
     return Promise.resolve({ status: "fresh", ms: 0, reason: "checked recently" });
   }
   const p = doSync(config, Boolean(options.force), deps).finally(() => {
@@ -97,11 +101,12 @@ export function resetFreshness(): void {
 async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<SyncResult> {
   const t0 = deps.now();
   assertDirectory(config.directory);
-  ensureIndexDir(config);
+  ensureLockDir(config);
   const { logger } = deps;
   return withIndexLock(
     config,
     async () => {
+      ensureIndexDir(config);
       const manifest = manifestOf(config.directory);
       const head = (await gitHead(config.directory)) ?? null;
       const target = storeKey(config.store);
@@ -157,6 +162,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
         manifest,
         head,
         store: target,
+        dirty: head === null ? null : workTreeDirty(config, head),
       };
       writeState(config, state);
       const ms = deps.now() - t0;

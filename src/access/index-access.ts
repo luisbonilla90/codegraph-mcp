@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { BuiltinGraph, Graph } from "../contracts/graph.ts";
 import { byCodeUnit } from "../utilities/compare.ts";
 import type { Config } from "../utilities/config.ts";
@@ -10,7 +10,7 @@ import { withLock, writeFileAtomic } from "../utilities/fsutil.ts";
 // lock files. Their names, permissions, reads, writes and cleanup live here; when to use them is
 // decided by the callers.
 
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
 
 export type IndexState = {
   version: number;
@@ -19,9 +19,14 @@ export type IndexState = {
   manifest: Record<string, [number, number]>;
   head: string | null;
   store: string | null;
+  /**
+   * Whether indexable files differed from `head` when this index was built; null outside git. diff_vs_base's
+   * `head.dirty` is computed at query time instead.
+   */
+  dirty: boolean | null;
 };
 
-type Location = Pick<Config, "directory" | "indexDir">;
+type Location = Pick<Config, "directory" | "indexDir" | "lockBase">;
 
 export function ensureIndexDir(config: Location): void {
   mkdirSync(config.indexDir, { recursive: true, mode: 0o700 });
@@ -41,14 +46,24 @@ function repoFile(config: Location, suffix: string): string {
   return join(config.indexDir, `${repoHash(config.directory)}${suffix}`);
 }
 
+/** Lock file of this repo: in the index directory, except for a worktree (outside the folder cleanup removes). */
+function lockFile(config: Location, suffix: string): string {
+  return config.lockBase ? `${config.lockBase}${suffix}` : repoFile(config, suffix);
+}
+
+/** Creates the directory of the lock files; the index directory itself is created under the lock. */
+export function ensureLockDir(config: Location): void {
+  mkdirSync(config.lockBase ? dirname(config.lockBase) : config.indexDir, { recursive: true, mode: 0o700 });
+}
+
 /** Serializes syncs of one repo across processes. */
 export function withIndexLock<T>(config: Location, fn: () => Promise<T>, onWait?: (ms: number) => void): Promise<T> {
-  return withLock(repoFile(config, ".lock"), fn, undefined, onWait);
+  return withLock(lockFile(config, ".lock"), fn, undefined, onWait);
 }
 
 /** Serializes base-index builds of one repo; independent of withIndexLock. */
 export function withBaseIndexLock<T>(config: Location, fn: () => Promise<T>): Promise<T> {
-  return withLock(repoFile(config, ".base.lock"), fn);
+  return withLock(lockFile(config, ".base.lock"), fn);
 }
 
 export function statePathFor(config: Location): string {
@@ -148,4 +163,65 @@ export function gcBaseIndexes(config: Location, keep: number): string[] {
   const removed = aged.slice(keep).map((a) => a.path);
   for (const p of removed) rmSync(p, { force: true });
   return removed.sort(byCodeUnit);
+}
+
+// Indexes of worktrees other than the configured root: $CODEGRAPH_HOME/worktrees/<repo key>/<worktree key>/,
+// with the lock files next to the folder.
+
+const WORKTREE_KEY = /^[0-9a-f]{32}$/;
+
+export function worktreeLocation(homeDir: string, commonDir: string, repoId: string, root: string) {
+  const repoDir = join(homeDir, "worktrees", repoHash(`${commonDir}\0${repoId}`));
+  const key = repoHash(root);
+  const indexDir = join(repoDir, key);
+  return { repoDir, key, indexDir, lockBase: indexDir, storeDir: join(indexDir, "ladybug") };
+}
+
+/** Marks a worktree's index as used now (its mtime ranks it for cleanup); nothing when it does not exist yet. */
+export function touchIndexDir(config: Location): void {
+  try {
+    const now = new Date();
+    utimesSync(config.indexDir, now, now);
+  } catch {
+    // not created yet
+  }
+}
+
+/** The index folders of `repoDir` (real directories with a hash name), least recently used first. */
+export function listWorktreeIndexes(repoDir: string): { key: string; mtimeMs: number }[] {
+  let names: string[];
+  try {
+    names = readdirSync(repoDir).filter((n) => WORKTREE_KEY.test(n));
+  } catch {
+    return []; // no worktree was indexed yet
+  }
+  const found: { key: string; mtimeMs: number }[] = [];
+  for (const key of names) {
+    const st = lstatSync(join(repoDir, key), { throwIfNoEntry: false });
+    if (st?.isDirectory()) found.push({ key, mtimeMs: st.mtimeMs });
+  }
+  return found.sort((a, b) => a.mtimeMs - b.mtimeMs || byCodeUnit(a.key, b.key));
+}
+
+/**
+ * Removes one worktree index holding both of its locks, if `stillRemovable` then agrees. Never waits: a held
+ * lock, like any failure, leaves the folder for a later call. Returns whether it was removed.
+ */
+export async function removeWorktreeIndex(
+  repoDir: string,
+  key: string,
+  stillRemovable: () => Promise<boolean>,
+): Promise<boolean> {
+  const dir = join(repoDir, key);
+  const remove = async () => {
+    if (!(await stillRemovable())) return false;
+    rmSync(dir, { recursive: true, force: true });
+    return true;
+  };
+  const noWait = -1;
+  try {
+    return await withLock(`${dir}.lock`, () => withLock(`${dir}.base.lock`, remove, noWait), noWait);
+  } catch {
+    return false;
+  }
 }

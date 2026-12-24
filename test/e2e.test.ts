@@ -7,15 +7,15 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { indexPathFor } from "../src/access/index-access.ts";
+import { indexPathFor, worktreeLocation } from "../src/access/index-access.ts";
 import { resolveConfig } from "../src/utilities/config.ts";
-import { ROOT, envFor, fileMode, gitRepo, readJson, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
+import { ROOT, bodyOf, envFor, fileMode, gitRepo, readJson, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 const run = promisify(execFile);
 // A process that hangs (e.g. starts serving when it should have refused) fails fast instead of blocking the suite.
@@ -60,7 +60,7 @@ async function connect(t: TestContext, repo: string, env: Record<string, string>
   const query = async (name: string, args: Record<string, unknown> = {}) => {
     const r = await call(name, args);
     assert.notEqual(r.isError, true, r.content[0].text);
-    return JSON.parse(r.content[0].text);
+    return JSON.parse(bodyOf(r.content[0].text));
   };
   return { client, transport, stderr, call, query, pid: transport.pid as number };
 }
@@ -197,7 +197,12 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
       ],
     );
 
-    assert.deepEqual(await call("list_file_entities", { path: "nope.py" }), {
+    /** The answer without its `codegraph:` line. */
+    const answer = async (name: string, args: Record<string, unknown>) => {
+      const r = await call(name, args);
+      return { ...r, content: r.content.map((c) => ({ ...c, text: bodyOf(c.text) })) };
+    };
+    assert.deepEqual(await answer("list_file_entities", { path: "nope.py" }), {
       content: [{ type: "text", text: "File not found: nope.py" }],
       isError: true,
     });
@@ -205,10 +210,10 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
     const indexed = await call("index");
     assert.equal(indexed.isError, undefined);
     assert.match(
-      indexed.content[0].text,
+      bodyOf(indexed.content[0].text),
       /^Indexed\.\nstdout: files=2 entities=9 Call=3 Reference=0 Inheritance=2 Implementation=0 Override=1 Import=0 MayCall=0 unresolvedCalls=0 externalCalls=1 skipped=0 ms=\d+\nstderr: $/,
     );
-    const entities = JSON.parse((await call("list_file_entities", { path: "src/util.js" })).content[0].text);
+    const entities = JSON.parse(bodyOf((await call("list_file_entities", { path: "src/util.js" })).content[0].text));
     assert.deepEqual(entities, [
       { name: "foo", type: "Function", start: 0, end: 0 },
       { name: "bar", type: "Function", start: 1, end: 1 },
@@ -216,7 +221,7 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
       { name: "Circle", type: "Class", start: 3, end: 3 },
     ]);
     const rels = JSON.parse(
-      (await call("list_entity_relationships", { path: "src/util.js", name: "Circle" })).content[0].text,
+      bodyOf((await call("list_entity_relationships", { path: "src/util.js", name: "Circle" })).content[0].text),
     );
     assert.deepEqual(rels, [
       {
@@ -226,7 +231,7 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
         data: { count: 1 },
       },
     ]);
-    assert.deepEqual(await call("list_file_entities", { path: ".hidden/secret.py" }), {
+    assert.deepEqual(await answer("list_file_entities", { path: ".hidden/secret.py" }), {
       content: [{ type: "text", text: "File not found: .hidden/secret.py" }],
       isError: true,
     });
@@ -497,15 +502,90 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
     const { call } = await connect(t, repo.root, env);
     const r = await call("diff_vs_base");
     assert.notEqual(r.isError, true);
-    const out = JSON.parse(r.content[0].text);
+    const out = JSON.parse(bodyOf(r.content[0].text));
     assert.deepEqual(out.files.added.items, ["src/b.ts"]);
     assert.equal(out.base.ref, "main");
     assert.equal(out.head.dirty, false);
     const bad = await call("diff_vs_base", { base: "nope" });
-    assert.deepEqual(bad, {
-      content: [{ type: "text", text: "base ref 'nope' does not exist or is not a commit" }],
-      isError: true,
+    assert.equal(bad.isError, true);
+    assert.equal(bodyOf(bad.content[0].text), "base ref 'nope' does not exist or is not a commit");
+  });
+
+  test("two servers and two worktrees with the same folder name never cross answers", async (t) => {
+    const repo = gitRepo(t, { "src/a.ts": "export function shared() { return 0; }\n" });
+    const worktrees = ["left", "right"].map((branch) => {
+      const path = join(tempDir(t), "same-name");
+      repo.git("worktree", "add", "-q", "-b", branch, path);
+      writeFiles(path, { "src/a.ts": `export function shared() { return ${branch}(); }\nfunction ${branch}() {}\n` });
+      return { branch, path };
     });
+    const env = { ...setup(t).env, ...envFor(tempDir(t), { CODEGRAPH_BACKEND: "ladybug" }) };
+    const servers = [await connect(t, repo.root, env), await connect(t, repo.root, env)];
+    const calls = Array.from({ length: 40 }, async (_, i) => {
+      const { branch, path } = worktrees[i % 2];
+      const args = { path: "src/a.ts", name: "shared", worktree: path };
+      const r = await servers[(i >> 1) % 2].call("dependencies", args);
+      assert.notEqual(r.isError, true, r.content[0].text);
+      const [line, ...rest] = r.content[0].text.split("\n");
+      assert.equal(JSON.parse(line.slice("codegraph: ".length)).root, path);
+      const out = JSON.parse(rest.join("\n"));
+      assert.deepEqual(out.byFile, [{ file: "src/a.ts", entities: [branch], minDistance: 1 }]);
+    });
+    await Promise.all(calls);
+  });
+
+  test("another process's cleanup leaves a worktree's index alone while it is being built", async (t) => {
+    const repo = gitRepo(t, { "src/a.ts": "export function main() {}\n" });
+    const [w1, w2] = ["w1", "w2"].map((branch) => {
+      const path = join(tempDir(t), branch);
+      repo.git("worktree", "add", "-q", "-b", branch, path);
+      writeFiles(path, { "src/a.ts": `export function only_${branch}() {}\n` });
+      return path;
+    });
+    writeBigRepo(w1); // indexing it takes long enough to be stopped in the middle
+    const home = tempDir(t);
+    const env = { ...setup(t).env, ...envFor(home, { CODEGRAPH_BACKEND: "ladybug" }) };
+    const at = (root: string) => worktreeLocation(home, join(repo.root, ".git"), basename(repo.root), root);
+    const a = await connect(t, repo.root, env);
+    const b = await connect(t, repo.root, env);
+    const names = (r: CallResult) => {
+      assert.notEqual(r.isError, true, r.content[0].text);
+      return (JSON.parse(bodyOf(r.content[0].text)) as { name: string }[]).map((e) => e.name);
+    };
+    const list = (worktree?: string) => b.call("list_file_entities", { path: "src/a.ts", worktree });
+    assert.deepEqual(names(await list()), ["main"]);
+    const rootFiles = () =>
+      readdirSync(join(home, "indexes")).map((f) => [f, readFileSync(join(home, "indexes", f), "utf-8")]);
+    const before = rootFiles();
+
+    const pending = a.call("find_entity", { name: "f0_0", worktree: w1 });
+    const lock = `${at(w1).lockBase}.lock`;
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(lock) || !existsSync(at(w1).indexDir)) {
+      assert.ok(Date.now() < deadline, "timed out waiting for the first index of w1");
+      await sleep(1);
+    }
+    // A stopped process keeps its lock: what follows does not depend on how long indexing takes.
+    process.kill(a.pid, "SIGSTOP");
+    try {
+      assert.ok(existsSync(lock), "w1 was indexed before it could be stopped: make its repo bigger");
+      repo.git("worktree", "remove", "--force", w1);
+      assert.deepEqual(names(await list(w2)), ["only_w2"]);
+      assert.ok(existsSync(lock) && existsSync(at(w1).indexDir), "a held index was removed");
+    } finally {
+      process.kill(a.pid, "SIGCONT");
+    }
+
+    const r = await pending;
+    const [line, ...rest] = r.content[0].text.split("\n");
+    assert.equal(JSON.parse(line.slice("codegraph: ".length)).root, w1);
+    assert.equal(r.isError, true, r.content[0].text);
+    assert.equal(rest.join("\n"), "Invalid worktree: it was removed while being examined");
+
+    assert.deepEqual(names(await list(w2)), ["only_w2"]);
+    assert.equal(existsSync(at(w1).indexDir), false);
+    assert.ok(existsSync(join(at(w2).indexDir, `${at(w2).key}.json`)));
+    assert.deepEqual(rootFiles(), before);
   });
 
   test("usage error exits 1 with usage on stderr and nothing on stdout", async (t) => {

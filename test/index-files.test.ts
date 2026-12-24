@@ -84,12 +84,13 @@ describe("index directory files", () => {
     assert.equal(existsSync(config.indexDir), false);
   });
 
-  test("the state file holds version 2 and these keys", async (t) => {
+  test("the state file holds version 3 and these keys", async (t) => {
     const { config, head, inDir } = setup(t);
     await ensureFresh(config);
     const state = readJson(inDir(".state.json")) as Record<string, unknown>;
-    assert.deepEqual(Object.keys(state), ["version", "generator", "repoId", "manifest", "head", "store"]);
-    assert.equal(state.version, 2);
+    assert.deepEqual(Object.keys(state), ["version", "generator", "repoId", "manifest", "head", "store", "dirty"]);
+    assert.equal(state.version, 3);
+    assert.equal(state.dirty, false); // the committed a.ts, unchanged
     assert.equal(state.generator, GENERATOR);
     assert.equal(state.repoId, "files");
     assert.equal(state.head, head);

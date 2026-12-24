@@ -9,7 +9,7 @@ import { indexPathFor } from "../src/access/index-access.ts";
 import { SERVER_NAME, SERVER_VERSION, callTool, createServer } from "../src/clients/server.ts";
 import { resetFreshness } from "../src/managers/sync.ts";
 import type { Config } from "../src/utilities/config.ts";
-import { configFor, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
+import { bodyOf, configFor, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
 type TestContext = Parameters<typeof tempDir>[0];
 type CallResult = { content: { type: string; text: string }[]; isError?: boolean };
@@ -37,7 +37,7 @@ async function setup(t: TestContext) {
     const r = await call(name, args);
     assert.equal(r.content.length, 1);
     assert.equal(r.content[0].type, "text");
-    return { text: r.content[0].text, isError: r.isError === true };
+    return { text: bodyOf(r.content[0].text), isError: r.isError === true };
   };
   return { repo, home, config, client, call, text };
 }
@@ -90,6 +90,12 @@ const QUERIES: [string, Record<string, string>][] = [
   ["list_entity_relationships", { path: "src/util.js", name: "foo" }],
 ];
 
+const WORKTREE = {
+  type: "string",
+  description:
+    "absolute path of a registered git worktree of this repo (default: the configured root). The first line `codegraph: {...}` names the root examined; without that line, the worktree was not examined.",
+};
+
 describe("MCP protocol surface", () => {
   test("server identity and capabilities", async (t) => {
     const { client } = await setup(t);
@@ -109,7 +115,7 @@ describe("MCP protocol surface", () => {
       {
         name: "index",
         description: "Indexes the codebase to create a graph of entities and relationships.",
-        inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+        inputSchema: { type: "object", properties: { worktree: WORKTREE }, required: [], additionalProperties: false },
       },
       {
         name: "list_file_entities",
@@ -117,7 +123,7 @@ describe("MCP protocol surface", () => {
           "Provides a list of all entities within a specified file. Returns a list of entities, including their names, types (e.g., Function, Class, Import), and locations (start and end lines). Use this to explore the contents of a file.",
         inputSchema: {
           type: "object",
-          properties: { path: { type: "string", description: "relative path of the file" } },
+          properties: { path: { type: "string", description: "relative path of the file" }, worktree: WORKTREE },
           required: ["path"],
           additionalProperties: false,
           $schema: "http://json-schema.org/draft-07/schema#",
@@ -132,6 +138,7 @@ describe("MCP protocol surface", () => {
           properties: {
             path: { type: "string", description: "relative path of the file entity appears in" },
             name: { type: "string", description: "name of entity" },
+            worktree: WORKTREE,
           },
           required: ["path", "name"],
           additionalProperties: false,
@@ -144,7 +151,7 @@ describe("MCP protocol surface", () => {
   test("diff_vs_base is listed with a bounded schema and documents its limits", async (t) => {
     const { client } = await setup(t);
     const tool = (await client.listTools()).tools.find((x) => x.name === "diff_vs_base");
-    assert.deepEqual(Object.keys(tool?.inputSchema.properties ?? {}), ["base", "maxItems"]);
+    assert.deepEqual(Object.keys(tool?.inputSchema.properties ?? {}), ["base", "maxItems", "worktree"]);
     assert.deepEqual(tool?.inputSchema.required, undefined);
     for (const phrase of [
       "merge-base",
@@ -217,9 +224,11 @@ describe("tools", () => {
     );
   });
 
-  test("index ignores arguments", async (t) => {
+  test("index rejects unknown arguments", async (t) => {
     const { text } = await setup(t);
-    assert.equal((await text("index", { unexpected: true })).isError, false);
+    const r = await text("index", { unexpected: true });
+    assert.equal(r.isError, true);
+    assert.ok(r.text.startsWith("Error: Invalid arguments for index: "), r.text);
   });
 
   test("list_file_entities: exact output", async (t) => {
@@ -435,7 +444,7 @@ describe("graph tools over an embedded store", () => {
     const client = await connect(t, config);
     const text = async (name: string, args: Record<string, unknown> = {}) => {
       const r = (await client.callTool({ name, arguments: args })) as CallResult;
-      return { text: r.content[0].text, isError: r.isError === true };
+      return { text: bodyOf(r.content[0].text), isError: r.isError === true };
     };
 
     const indexed = await text("index");
