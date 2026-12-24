@@ -32,6 +32,9 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
 - **Before opening a PR (or to review a branch)**: call `diff_vs_base`; check `brokenDependents` and
   `edges.sideEffects` first, then the `entities.modified` with `change: "signature"` (call `impact` on them), then run
   `testsToRun`.
+- **Branches in other git worktrees**: pass `worktree` (absolute path of the worktree) to any codegraph tool. Each
+  answer starts with a `codegraph: {...}` line naming the root, branch and commit examined: check it. Without
+  `worktree` only the configured root is examined; without that line, the worktree was not examined.
 - **Ad-hoc questions** (cycles, hotspots, largest functions): `cypher_read` (LadybugDB Cypher: one `CodeNode`
   table, filter on `kind`; `startLine`/`endLine`).
 - The graph covers JS/TS and Python (`.py`). A method call on a value of unknown type (`gate.authorize()` on a
@@ -45,6 +48,13 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   `test_*.py` and `*_test.py` are entries for `tests_for`; `conftest.py` and helpers are not. A reached helper is
   replaced by the entries that import it; one no entry imports (e.g. `conftest.py`) is listed itself.
 ```
+
+## Git worktrees
+
+`diff_vs_base` and every other tool look at the directory the server was started on. Work on a branch in a linked
+worktree is visible only when `worktree` is passed; the `notice` in the first line of the answer warns about it. See
+[Git worktrees](../README.md#git-worktrees) for the line's fields and where the indexes live. Reconnect sessions after
+upgrading: an older server ignores `worktree` and answers about its own root, with no `codegraph:` line.
 
 ## Useful Cypher (`cypher_read`)
 

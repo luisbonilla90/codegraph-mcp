@@ -47,9 +47,53 @@ export function openStore(c: StoreConfig, logger: Logger = NOOP_LOGGER): Promise
   return s;
 }
 
+/** Stores of worktrees kept open per process, besides the configured root's (which is never leased). */
+export const MAX_WORKTREE_STORES = 2;
+
+/** Uses in progress of each leased store, least recently used first. */
+const leases = new Map<string, number>();
+
+async function closeIdle(): Promise<void> {
+  const idle: Promise<GraphStore>[] = [];
+  for (const [key, uses] of leases) {
+    if (leases.size <= MAX_WORKTREE_STORES) break;
+    if (uses > 0) continue;
+    leases.delete(key);
+    const store = cache.get(key);
+    cache.delete(key);
+    if (store) idle.push(store);
+  }
+  // A store that failed to open or to close has nothing left to release.
+  await Promise.allSettled(idle.map(async (s) => (await s).close()));
+}
+
+function addUses(key: string, delta: number): void {
+  const uses = (leases.get(key) ?? 0) + delta;
+  leases.delete(key); // re-inserted last: most recently used
+  leases.set(key, uses);
+}
+
+/**
+ * Runs `fn` while the worktree store `c` is in use. It may open the store through openStore and query it
+ * several times; only stores with no use in progress are closed, so more than MAX_WORKTREE_STORES can be open
+ * while that many calls run at once.
+ */
+export async function leaseStore<T>(c: StoreConfig, fn: () => Promise<T>): Promise<T> {
+  const key = storeKey(c) as string;
+  addUses(key, 1);
+  try {
+    await closeIdle();
+    return await fn();
+  } finally {
+    addUses(key, -1);
+    await closeIdle();
+  }
+}
+
 /** Closes every store opened through openStore (CLI exit, tests). */
 export async function closeStores(): Promise<void> {
   const all = [...cache.values()];
   cache.clear();
+  leases.clear();
   for (const s of all) await (await s).close();
 }

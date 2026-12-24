@@ -97,6 +97,11 @@ export function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf-8"));
 }
 
+/** What the MCP client received, without the `codegraph:` line the server puts first (absent on argument errors). */
+export function bodyOf(text: string): string {
+  return text.startsWith("codegraph: ") ? text.slice(text.indexOf("\n") + 1) : text;
+}
+
 export function fileMode(path: string): number {
   return lstatSync(path).mode & 0o777;
 }

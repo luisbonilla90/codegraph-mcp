@@ -15,6 +15,8 @@ export type Config = {
   /** CODEGRAPH_HOME: holds indexes/, ladybug/ and logs/. */
   homeDir: string;
   indexDir: string;
+  /** Set only for a worktree other than the configured root: its lock files are `<lockBase>*.lock`, outside indexDir. */
+  lockBase?: string;
   /** CODEGRAPH_LOG_DIR (default $CODEGRAPH_HOME/logs): absolute directory of the JSONL operational logs. */
   logDir: string;
   /** CODEGRAPH_LOG_LEVEL (default info). */

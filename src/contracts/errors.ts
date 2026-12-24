@@ -17,3 +17,6 @@ export class QueryError extends Error {}
 export class UnsafeQueryError extends Error {}
 
 export class UsageError extends Error {}
+
+/** A `worktree` argument that cannot be examined. Its message holds paths: log only the class. */
+export class WorktreeError extends Error {}

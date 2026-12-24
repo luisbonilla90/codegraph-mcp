@@ -47,6 +47,8 @@ Start here: [what it is and how it works](https://github.com/luisbonilla90/codeg
 
 ## Tools
 
+Every tool also takes an optional `worktree` (see [Git worktrees](#git-worktrees)); any other unknown argument is an error.
+
 - **index**
   - Indexes the codebase to create a graph of entities and relationships.
 - **list_file_entities**
@@ -131,14 +133,45 @@ node dist/index.js --sync /path/to/repo # re-index + reload the store by hand
 }
 ```
 
+### Git worktrees
+
+The server indexes the directory it was started on. To examine a branch checked out in another git worktree of the
+same repo, pass `worktree`: the absolute path of its root (the main tree or a linked worktree registered by git). A
+relative path, a subfolder, a deleted worktree or another repo is an error that lists the valid roots; the server never
+falls back to its own root. A worktree removed while a call is examining it gives an error, not a partial answer. A
+server configured on a subfolder of a repo cannot examine other worktrees.
+
+What the client receives is one text block whose first line says what was examined, followed by the answer:
+
+```
+codegraph: {"root":"/path/to/repo","branch":"main","commit":"<sha>","dirty":false,"otherWorktrees":1,"notice":"..."}
+```
+
+- `branch` is null on a detached HEAD. `commit` and `dirty` describe the index consulted: its HEAD, and whether
+  indexed source files differed from it when it was built (a change to a file codegraph does not index leaves `dirty`
+  false). `diff_vs_base` reports its own `head.dirty`, computed at query time. Both are null outside git.
+  They are read right after the query: if another process re-indexes at that moment, they can describe the newer index.
+- `otherWorktrees` counts the other worktrees; null when git's list could not be read completely.
+- `notice` appears when `worktree` was not passed and there are (or may be) other worktrees.
+- Without this line, no worktree was examined: invalid arguments, an invalid `worktree`, or a server too old to know the
+  parameter (such a server ignores it and answers about its own root).
+
+A program that parses the answer must skip the first line.
+
+Each worktree other than the configured root has its own index (JSON, state, base cache and graph store) under
+`$CODEGRAPH_HOME/worktrees/<repo key>/<worktree key>/`, also when `CODEGRAPH_LADYBUG_DIR` is set. On calls that pass
+`worktree`, folders of worktrees no longer registered are removed and at most 20 are kept per repo and repo id (least
+recently used first, never one used in the last hour). A process keeps at most 2 worktree stores open besides its own
+root's, more only while that many calls are running.
+
 ### Configuration (env vars)
 
 | Var                          | Default                                                                                                                 | Purpose                                                           |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `CODEGRAPH_HOME`             | `~/.codegraph`                                                                                                          | Where indexes, store and logs live                                |
+| `CODEGRAPH_HOME`             | `~/.codegraph`                                                                                                          | Where indexes, store, worktree indexes and logs live              |
 | `CODEGRAPH_REPO_ID`          | directory basename                                                                                                      | Logical repo id; part of every node id and the store's `repo` key |
 | `CODEGRAPH_BACKEND`          | `ladybug`                                                                                                               | `ladybug` or `none` (JSON index only, graph tools disabled)       |
-| `CODEGRAPH_LADYBUG_DIR`      | `$CODEGRAPH_HOME/ladybug`                                                                                               | LadybugDB files (one per repo)                                    |
+| `CODEGRAPH_LADYBUG_DIR`      | `$CODEGRAPH_HOME/ladybug`                                                                                               | LadybugDB files of the configured root (one per repo)             |
 | `CODEGRAPH_LOG_DIR`          | `$CODEGRAPH_HOME/logs`                                                                                                  | Where JSON Lines logs are written                                 |
 | `CODEGRAPH_LOG_LEVEL`        | `info`                                                                                                                  | `debug`, `info`, `warn`, `error` or `off`                         |
 | `CODEGRAPH_BASE_BRANCH`      | `origin/HEAD`, else the first existing of `main`, `origin/main`, `master`, `origin/master`, `develop`, `origin/develop` | Default base ref for `diff_vs_base`                               |
@@ -224,6 +257,7 @@ Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself s
 | `test/base-index.test.ts`   | integration (git)        | base index from git objects equals the working-tree index, cache per sha, GC, locking                                                        |
 | `test/diff.test.ts`         | unit                     | graph diff: files, entities, edges, broken dependents, determinism                                                                           |
 | `test/diff-tool.test.ts`    | MCP, in-process          | `diff_vs_base`: output, errors, dirty flag, caps, logging                                                                                    |
+| `test/worktrees.test.ts`    | MCP, in-process (git)    | `worktree`: validation, one index per worktree, cleanup, open-store cap, the `codegraph:` line                                               |
 | `test/ladybug.test.ts`      | integration (embedded)   | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback                                                    |
 
 **For refactors** (for example, moving indexing or queries onto worker threads or processes):

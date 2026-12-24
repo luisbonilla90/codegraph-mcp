@@ -129,10 +129,18 @@ export function readCommit(directory: string, sha: string): CommitSources {
   return commitSources(directory, entries, read);
 }
 
+function holdsBlob(path: string, sha: string): boolean {
+  try {
+    return gitBlobSha(readFileSync(path), sha.length) === sha;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * True when the indexable work tree differs from commit `headSha`: a source file that is
  * untracked, modified (blob hash vs HEAD), replaced by a symlink, or deleted. Hashes in-process;
- * no git status/diff. Also true when the commit's tree cannot be listed.
+ * no git status/diff. Also true when the commit's tree cannot be listed or a file cannot be read.
  */
 export function workTreeDirty(config: Config, headSha: string): boolean {
   const entries = listTree(config.directory, headSha);
@@ -144,7 +152,7 @@ export function workTreeDirty(config: Config, headSha: string): boolean {
     present.add(f.rel);
     const e = tracked.get(f.rel);
     if (!e || !isFileBlob(e)) return true;
-    if (gitBlobSha(readFileSync(f.abs), e.sha.length) !== e.sha) return true;
+    if (!holdsBlob(f.abs, e.sha)) return true;
   }
   for (const s of walked.skipped) present.add(s.rel);
   return entries.some(

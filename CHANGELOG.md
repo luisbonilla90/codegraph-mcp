@@ -2,6 +2,11 @@
 
 ## 0.4.0
 
+- Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
+  under `$CODEGRAPH_HOME/worktrees/`.
+- Answers sent to MCP clients start with a `codegraph: {...}` line naming the root, branch and commit examined; a client
+  that parses the answer must skip it. Existing indexes are rebuilt once (the state records `dirty`).
+- Tools reject unknown arguments instead of ignoring them, including `index`.
 - Calls on values without a known type (`gate.authorize()` on a parameter), in JS/TS and Python, are inferred by method
   name as `MayCall` links (`MAY_CALL` in the graph); `impact` lists them as `possibleCallers` and `estimate_change` counts them; existing indexes are rebuilt once.
 - Fix: a source file with one line over 1000 chars was left out of the index as minified; now only files where such lines

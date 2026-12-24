@@ -14,7 +14,7 @@ import { initPython, isPythonPath, pyCyclomatic } from "../src/engines/indexing/
 import { PYTHON_WASM, RUNTIME_WASM, pythonParser } from "../src/engines/indexing/py-indexer/grammar.ts";
 import { buildIndex, buildIndexAsync, buildIndexFrom, prepareIndex } from "../src/engines/indexing/ts-indexer.ts";
 import { resolveConfig } from "../src/utilities/config.ts";
-import { tempDir, writeFiles } from "./helpers.ts";
+import { bodyOf, tempDir, writeFiles } from "./helpers.ts";
 
 type T = Parameters<typeof tempDir>[0];
 
@@ -619,7 +619,7 @@ describe("python inheritance and override", () => {
         isError?: boolean;
       };
       assert.equal(r.isError, undefined, r.content[0].text);
-      return r.content[0].text;
+      return bodyOf(r.content[0].text);
     };
     await call("index", {});
     const impact = await call("impact", { path: "core.py", name: "helper" });
@@ -703,7 +703,7 @@ describe("python test flags", () => {
         isError?: boolean;
       };
       assert.equal(r.isError, undefined, r.content[0].text);
-      return r.content[0].text;
+      return bodyOf(r.content[0].text);
     };
     await call("index", {});
     const out = await call("tests_for", { path: "core.py" });

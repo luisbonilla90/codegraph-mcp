@@ -1,6 +1,7 @@
 import {
   baseIndexPathFor,
   ensureIndexDir,
+  ensureLockDir,
   gcBaseIndexes,
   readBaseIndex,
   touchBaseIndex,
@@ -31,8 +32,9 @@ export async function ensureBaseIndex(
 ): Promise<{ graph: BuiltinGraph; cached: boolean; ms: number }> {
   const t0 = Date.now();
   const path = baseIndexPathFor(config, sha, GENERATOR);
-  ensureIndexDir(config);
+  ensureLockDir(config);
   return withBaseIndexLock(config, async () => {
+    ensureIndexDir(config);
     const hit = readBaseIndex(config, sha, GENERATOR);
     if (hit) {
       const now = new Date();
