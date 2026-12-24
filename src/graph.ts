@@ -1,23 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
 import { NotFoundError } from "./contracts/errors.ts";
 import type { Entity, EntityRef, Graph, GraphLink, GraphNode, Relationship } from "./contracts/graph.ts";
-
-export function loadGraph(indexPath: string): Graph {
-  if (!existsSync(indexPath)) {
-    throw new Error("Index not found. Run the `index` tool first.");
-  }
-  let graph: unknown;
-  try {
-    graph = JSON.parse(readFileSync(indexPath, "utf-8"));
-  } catch {
-    throw new Error("Index file is malformed. Re-run the `index` tool.");
-  }
-  const g = graph as Partial<Graph> | null;
-  if (!g || !Array.isArray(g.nodes) || !Array.isArray(g.links)) {
-    throw new Error("Index file is malformed. Re-run the `index` tool.");
-  }
-  return g as Graph;
-}
 
 // All results are sorted, so they do not depend on the order of nodes, children and links in the
 // index. Output for the same repository is therefore byte-for-byte stable.

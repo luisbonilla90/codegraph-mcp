@@ -1,8 +1,8 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { byCodeUnit } from "../compare.ts";
 import { type Config, indexPathFor, repoHash } from "../config.ts";
-import type { BuiltinGraph } from "../contracts/graph.ts";
+import type { BuiltinGraph, Graph } from "../contracts/graph.ts";
 import { withLock, writeFileAtomic } from "../fsutil.ts";
 
 // The files of the index directory: the JSON index, the sync state, the base-index cache and the
@@ -66,6 +66,23 @@ export function indexExists(config: Location): boolean {
   } catch {
     return false;
   }
+}
+
+export function loadGraph(indexPath: string): Graph {
+  if (!existsSync(indexPath)) {
+    throw new Error("Index not found. Run the `index` tool first.");
+  }
+  let graph: unknown;
+  try {
+    graph = JSON.parse(readFileSync(indexPath, "utf-8"));
+  } catch {
+    throw new Error("Index file is malformed. Re-run the `index` tool.");
+  }
+  const g = graph as Partial<Graph> | null;
+  if (!g || !Array.isArray(g.nodes) || !Array.isArray(g.links)) {
+    throw new Error("Index file is malformed. Re-run the `index` tool.");
+  }
+  return g as Graph;
 }
 
 /** Atomically writes a graph as JSON (mode 0600); `path` may be outside the index directory. */

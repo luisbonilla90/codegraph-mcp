@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { type Config, indexPathFor } from "../src/config.ts";
 import { SERVER_NAME, SERVER_VERSION, callTool, createServer } from "../src/server.ts";
-import { closeStores } from "../src/stores.ts";
+import { closeStores, openStore } from "../src/stores.ts";
 import { resetFreshness } from "../src/sync.ts";
 import { configFor, tempDir, writeFiles, writeSampleRepo } from "./helpers.ts";
 
@@ -476,5 +476,82 @@ describe("graph tools over an embedded store", () => {
     const r = await callTool(config, "find_entity", undefined);
     assert.equal(r.isError, true);
     assert.match(r.content[0].text, /^Error: Invalid arguments for find_entity/);
+  });
+});
+
+describe("graph tool dispatch", () => {
+  const target = { path: "src/app.py", name: "helper" };
+  const GRAPH_CALLS: [string, Record<string, unknown>][] = [
+    ["find_entity", { name: "run" }],
+    ["impact", target],
+    ["dependencies", target],
+    ["estimate_change", { targets: [target] }],
+    ["tests_for", target],
+    ["cypher_read", { query: "MATCH (n:CodeNode {repo: $repo}) RETURN n.name AS name" }],
+  ];
+
+  function repoAt(t: TestContext, files?: Record<string, string>) {
+    const base = tempDir(t);
+    const repo = join(base, "repo");
+    if (files) writeFiles(repo, files);
+    else writeSampleRepo(repo);
+    return { repo, home: join(base, "home") };
+  }
+
+  test("without a store every graph tool says so and indexes nothing; invalid arguments win", async (t) => {
+    const { repo, home } = repoAt(t);
+    const config = configFor(repo, home);
+    for (const [name, args] of GRAPH_CALLS) {
+      assert.deepEqual(await callTool(config, name, args), {
+        content: [
+          {
+            type: "text",
+            text: "Error: Graph store disabled (CODEGRAPH_BACKEND=none): unset it or set CODEGRAPH_BACKEND=ladybug to enable the graph tools.",
+          },
+        ],
+        isError: true,
+      });
+      const bad = await callTool(config, name, { depth: 0, targets: [] });
+      assert.equal(bad.isError, true);
+      assert.ok(bad.content[0].text.startsWith(`Error: Invalid arguments for ${name}: `), bad.content[0].text);
+    }
+    assert.equal(existsSync(home), false);
+  });
+
+  test("a graph tool on a fresh home indexes, loads the store, then answers", async (t) => {
+    const { repo, home } = repoAt(t);
+    const config = configFor(repo, home, { CODEGRAPH_BACKEND: "ladybug" });
+    t.after(() => closeStores());
+    resetFreshness();
+    const events: string[] = [];
+    const logger = { level: "debug" as const, event: (_l: string, e: string) => void events.push(e), close() {} };
+    const r = await callTool(config, "find_entity", { name: "run" }, { store: (c) => openStore(c, logger), logger });
+    assert.notEqual(r.isError, true);
+    assert.deepEqual(events, ["tool.call", "index.build", "store.open", "store.reload", "sync", "tool.result"]);
+  });
+
+  test("default depths: impact 3, dependencies 2, estimate_change 3", async (t) => {
+    // f0 -> f1 -> ... -> f6
+    const chain = Array.from({ length: 6 }, (_, i) => `function f${i}() { return f${i + 1}(); }`);
+    const { repo, home } = repoAt(t, { "src/chain.js": `${chain.join("\n")}\nfunction f6() { return 1; }\n` });
+    const config = configFor(repo, home, { CODEGRAPH_BACKEND: "ladybug" });
+    t.after(() => closeStores());
+    resetFreshness();
+    const cases: [string, Record<string, unknown>, number][] = [
+      ["impact", { path: "src/chain.js", name: "f6" }, 3],
+      ["dependencies", { path: "src/chain.js", name: "f0" }, 2],
+      ["estimate_change", { targets: [{ path: "src/chain.js", name: "f6" }] }, 3],
+    ];
+    for (const [name, args, depth] of cases) {
+      const run = async (extra: Record<string, unknown>) => {
+        const r = await callTool(config, name, { ...args, ...extra });
+        assert.notEqual(r.isError, true, r.content[0].text);
+        return r.content[0].text;
+      };
+      const byDefault = await run({});
+      assert.equal(byDefault, await run({ depth }), name);
+      assert.notEqual(byDefault, await run({ depth: depth - 1 }), name);
+      assert.notEqual(byDefault, await run({ depth: depth + 1 }), name);
+    }
   });
 });

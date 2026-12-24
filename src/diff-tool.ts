@@ -1,10 +1,10 @@
+import { loadGraph } from "./access/index-access.ts";
 import { workTreeDirty } from "./access/repository-access.ts";
 import { ensureBaseIndex } from "./base-index.ts";
 import { resolveBase } from "./base.ts";
 import { byCodeUnit } from "./compare.ts";
 import { type Config, indexPathFor } from "./config.ts";
 import { type GraphDiff, diffGraphs } from "./diff.ts";
-import { loadGraph } from "./graph.ts";
 import { logEvent } from "./logger.ts";
 import { impact } from "./queries.ts";
 import { type ServerDeps, ensureFresh, syncDeps } from "./sync.ts";
