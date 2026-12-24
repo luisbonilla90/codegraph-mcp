@@ -449,3 +449,104 @@ describe("main: logging", () => {
     assert.equal(bad.logger.closed, 1);
   });
 });
+
+describe("main: order of effects", () => {
+  /** deps() that also appends every observable startup and shutdown effect to one ordered list. */
+  function ordered(env: Record<string, string>, connect: () => Promise<void> = async () => {}) {
+    const steps: string[] = [];
+    const base = deps(env, async () => {
+      steps.push("connect");
+      await connect();
+    });
+    const { createLogger, onShutdown, log } = base.d;
+    const { event, close } = base.logger;
+    base.logger.event = (level, name, fields) => {
+      steps.push(name);
+      event(level, name, fields);
+    };
+    base.logger.close = () => {
+      steps.push("logger.close");
+      close();
+    };
+    base.d.createLogger = (config) => {
+      steps.push("createLogger");
+      return createLogger(config);
+    };
+    base.d.onShutdown = (handler) => {
+      steps.push("onShutdown");
+      onShutdown(handler);
+    };
+    base.d.log = (line) => {
+      steps.push("log");
+      log(line);
+    };
+    return { ...base, steps };
+  }
+
+  /** Opens the store main will reuse and records when it is closed. */
+  async function watchStore(t: { mock: typeof import("node:test").mock }, repo: string, env: Record<string, string>, steps: string[]) {
+    const config = resolveConfig(repo, env, os.homedir());
+    assert.ok(config.store);
+    const store = await openStore(config.store);
+    const close = store.close.bind(store);
+    t.mock.method(store, "close", async () => {
+      steps.push("store.close");
+      await close();
+    });
+  }
+
+  test("server start: logger, shutdown handler, connect, server.start, banner", async (t) => {
+    const { repo, env } = setup(t);
+    const { d, logger, steps } = ordered(env);
+    assert.equal(await main([repo], d), null);
+    assert.deepEqual(steps, ["createLogger", "onShutdown", "connect", "server.start", "log"]);
+    assert.equal(logger.closed, 0);
+  });
+
+  test("server on a missing directory: the logger closes before the error, nothing is registered", async (t) => {
+    const { base, env } = setup(t);
+    const { d, steps } = ordered(env);
+    assert.equal(await main([join(base, "nope")], d), 1);
+    assert.deepEqual(steps, ["createLogger", "logger.close", "log"]);
+  });
+
+  test("a rejected connect: the handler is registered, then the logger closes before the error", async (t) => {
+    const { repo, env } = setup(t);
+    const { d, logs, steps } = ordered(env, async () => {
+      throw new Error("down");
+    });
+    assert.equal(await main([repo], d), 1);
+    assert.deepEqual(steps, ["createLogger", "onShutdown", "connect", "logger.close", "log"]);
+    assert.deepEqual(logs, ["Fatal: down"]);
+  });
+
+  test("--sync closes the store, then the logger once, then logs the summary", async (t) => {
+    const { repo, home } = setup(t);
+    t.after(() => closeStores());
+    const env = envFor(home, { CODEGRAPH_BACKEND: "ladybug" });
+    const { d, steps } = ordered(env);
+    await watchStore(t, repo, env, steps);
+    assert.equal(await main(["--sync", repo], d), 0);
+    assert.deepEqual(steps, [
+      "createLogger",
+      "index.build",
+      "store.reload",
+      "sync",
+      "store.close",
+      "logger.close",
+      "log",
+    ]);
+  });
+
+  test("shutdown logs server.stop, closes the logger, then closes the store", async (t) => {
+    const { repo, home } = setup(t);
+    t.after(() => closeStores());
+    const env = envFor(home, { CODEGRAPH_BACKEND: "ladybug" });
+    const { d, shutdown, steps } = ordered(env);
+    assert.equal(await main([repo], d), null);
+    await watchStore(t, repo, env, steps);
+    steps.length = 0;
+    await shutdown[0]("SIGINT");
+    assert.deepEqual(steps, ["server.stop", "logger.close", "store.close"]);
+  });
+});
