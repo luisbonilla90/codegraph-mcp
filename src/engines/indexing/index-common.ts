@@ -39,6 +39,34 @@ export function isTestEntry(rel: string): boolean {
   return TEST_ENTRY_JS.test(rel);
 }
 
+/** More methods than this share the name: the link would be noise. */
+const MAX_CANDIDATES = 8;
+
+/** Repo methods by name, the candidates of calls on untyped receivers; one instance per language. */
+export class MayCallCandidates {
+  private readonly byName = new Map<string, string[]>();
+  private readonly standard: ReadonlySet<string>;
+
+  /** `standard`: names that never get a link (the standard library of the language). */
+  constructor(standard: ReadonlySet<string>) {
+    this.standard = standard;
+  }
+
+  add(name: string, id: string): void {
+    const ids = this.byName.get(name);
+    if (ids) ids.push(id);
+    else this.byName.set(name, [id]);
+  }
+
+  /** A MayCall link from `source` to every method called `name`; `line` is the 0-based call site. */
+  link(builder: GraphBuilder, source: string, name: string, line: number): void {
+    if (this.standard.has(name)) return;
+    const ids = this.byName.get(name) ?? [];
+    if (ids.length > MAX_CANDIDATES) return;
+    for (const id of ids) builder.addLink("MayCall", source, id, { line, candidates: ids.length });
+  }
+}
+
 export function newStats(skipped: Skipped[]): IndexStats {
   return {
     files: 0,

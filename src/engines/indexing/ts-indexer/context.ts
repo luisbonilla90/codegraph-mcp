@@ -1,6 +1,6 @@
 import type ts from "typescript";
 import type { SourceFile } from "../../../contracts/repository.ts";
-import type { GraphBuilder } from "../index-common.ts";
+import type { GraphBuilder, MayCallCandidates } from "../index-common.ts";
 import type { TsProgram } from "./program.ts";
 
 /** One indexed source file as seen by the passes. */
@@ -15,6 +15,6 @@ export type TsContext = TsProgram & {
   /** Entity-declaring node → entity id (filled by pass 1). */
   ownerOf: Map<ts.Node, string>;
   files: FileCtx[];
-  /** Method name → ids of the members with it outside test files (filled by pass 1): MayCall candidates. */
-  members: Map<string, string[]>;
+  /** Members outside test files by name (filled by pass 1): MayCall candidates. */
+  members: MayCallCandidates;
 };

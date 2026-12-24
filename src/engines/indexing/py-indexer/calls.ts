@@ -1,10 +1,12 @@
 import type { Node } from "web-tree-sitter";
 import type { EntityKind } from "../../../contracts/graph.ts";
-import type { GraphBuilder } from "../index-common.ts";
+import { type GraphBuilder, MayCallCandidates, isTestPath } from "../index-common.ts";
+import { STANDARD_NAMES } from "./standard-names.ts";
 
 // Python call and heritage facts. Collected per file while the tree is alive (raw: names and
 // receiver chains, never source text), resolved across files once every file is discovered.
 // No types, no inference: a name resolves through scopes, imports and class bases, or it does not.
+// An `x.name()` that does not is linked to the repo methods called `name` as MayCall.
 
 export type Binding =
   | { t: "ent"; id: string; kind: EntityKind }
@@ -31,7 +33,15 @@ export type PyScope = {
   cls?: ClassInfo;
 };
 
-export type CallFact = { scope: PyScope; line: number; chain?: string[]; viaSuper: boolean };
+export type CallFact = {
+  scope: PyScope;
+  line: number;
+  chain?: string[];
+  viaSuper: boolean;
+  /** Called attribute (`m` in `<any expression>.m()`), and the name its receiver starts with, if any. */
+  attr?: string;
+  root?: string;
+};
 export type FileFacts = { rel: string; module: PyScope; classes: ClassInfo[]; calls: CallFact[] };
 
 /** `a`, `a.b.c` as segments; undefined for anything that is not a plain dotted name. */
@@ -44,6 +54,16 @@ export function chainOf(n: Node | null): string[] | undefined {
   return obj && attr ? [...obj, attr] : undefined;
 }
 
+/** `a` in `a.b().c[0]`; undefined when the expression does not start with a name. */
+function rootOf(n: Node | null): string | undefined {
+  if (!n) return undefined;
+  if (n.type === "identifier") return n.text;
+  if (n.type === "attribute") return rootOf(n.childForFieldName("object"));
+  if (n.type === "call") return rootOf(n.childForFieldName("function"));
+  if (n.type === "subscript") return rootOf(n.childForFieldName("value"));
+  return n.type === "parenthesized_expression" ? rootOf(n.namedChildren[0]) : undefined;
+}
+
 /** What a `call` node needs to be resolved later. */
 export function callFact(call: Node, scope: PyScope): CallFact {
   const fn = call.childForFieldName("function");
@@ -51,7 +71,8 @@ export function callFact(call: Node, scope: PyScope): CallFact {
   const obj = fn?.type === "attribute" ? fn.childForFieldName("object") : null;
   const isSuper = obj?.type === "call" && obj.childForFieldName("function")?.text === "super";
   if (isSuper) return { scope, line, chain: [fn?.childForFieldName("attribute")?.text ?? ""], viaSuper: true };
-  return { scope, line, chain: chainOf(fn), viaSuper: false };
+  const attr = obj ? fn?.childForFieldName("attribute")?.text : undefined;
+  return { scope, line, chain: chainOf(fn), viaSuper: false, attr, root: rootOf(obj) };
 }
 
 /** Names of the parameters of a def; they shadow module names but resolve to nothing. */
@@ -154,7 +175,26 @@ function enclosingClass(scope: PyScope): ClassInfo | undefined {
   return undefined;
 }
 
-/** Emits Inheritance, Override and Call links and the call counters. */
+/** Repo methods outside test files, by name. */
+function methodCandidates(all: FileFacts[]): MayCallCandidates {
+  const out = new MayCallCandidates(STANDARD_NAMES);
+  for (const f of all.filter((f) => !isTestPath(f.rel))) {
+    for (const c of f.classes) for (const m of c.methods) out.add(m.name, m.id);
+  }
+  return out;
+}
+
+/**
+ * The method name an unresolved call may be linked by: none for `super().m()`, plain names, dunders,
+ * a function missing from an indexed module (`mod.f()`) or a receiver that comes from a library.
+ */
+function inferredName(r: Resolver, { scope, chain, viaSuper, attr, root }: CallFact): string | undefined {
+  if (viaSuper || !attr || /^__.*__$/.test(attr)) return undefined;
+  if (chain && r.moduleOf(scope, chain.slice(0, -1))?.t === "mod") return undefined;
+  return root && r.lookup(scope, root)?.t === "ext" ? undefined : attr;
+}
+
+/** Emits Inheritance, Override, Call and MayCall links and the call counters. */
 export function resolveFacts(builder: GraphBuilder, all: FileFacts[]): void {
   const r = new Resolver(all);
   for (const f of all) {
@@ -166,12 +206,16 @@ export function resolveFacts(builder: GraphBuilder, all: FileFacts[]): void {
       }
     }
   }
+  const methods = methodCandidates(all);
   for (const f of all) {
     for (const call of f.calls) {
       const outcome = resolveCall(r, call);
       if (outcome === "external") builder.stats.externalCalls++;
-      else if (outcome === "unresolved") builder.stats.unresolvedCalls++;
-      else
+      else if (outcome === "unresolved") {
+        builder.stats.unresolvedCalls++;
+        const name = inferredName(r, call);
+        if (name) methods.link(builder, call.scope.id, name, call.line);
+      } else
         builder.addLink("Call", call.scope.id, outcome.id, {
           line: call.line,
           ...(outcome.kind === "Class" ? { new: true } : {}),

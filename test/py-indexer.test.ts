@@ -780,7 +780,7 @@ describe("mixed repos and determinism", () => {
     assert.deepEqual(importsOf(g, "web/app.ts"), ["web/h.ts"]);
     assert.deepEqual(external(g, "svc/api.py"), ["express"]);
     assert.deepEqual(g.stats.skipped, [{ rel: "types.pyi", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/7");
+    assert.equal(g.generator, "codegraph-builtin/9");
   });
 
   test("two runs give byte-identical JSON; buildIndex works once the grammar is loaded", async (t) => {
@@ -796,5 +796,164 @@ describe("mixed repos and determinism", () => {
   test("a JS/TS-only repo is indexed with no python state", async (t) => {
     const g = await index(t, { "a.ts": "export const a = 1;\n" });
     assert.equal(g.stats.files, 1);
+  });
+});
+
+describe("python MayCall for calls on untyped receivers", () => {
+  const SERVICE = ["class Gate:", "    def admit(self): pass", "    def find(self): pass"].join("\n");
+  const mayCalls = (g: BuiltinGraph) => {
+    const label = (id: string) => {
+      const n = g.nodes.find((x) => x.id === id);
+      const file = g.nodes.find((x) => x.id === n?.file_id)?.name;
+      return n?.type === "File" ? n.name : `${file}:${n?.data?.qname}`;
+    };
+    return g.links
+      .filter((l) => l.type === "MayCall")
+      .map((l) => ({ from: label(l.source_id), to: label(l.target_id), ...(l.data as object) }))
+      .sort((a, b) => `${a.from} ${a.to}`.localeCompare(`${b.from} ${b.to}`));
+  };
+  const froms = (g: BuiltinGraph) => mayCalls(g).map((l) => l.from);
+  const classes = (n: number) =>
+    Object.fromEntries(Array.from({ length: n }, (_, i) => [`c${i}.py`, `class C${i}:\n    def launch(self): pass\n`]));
+  const caller = "def run(x):\n    x.launch()\n";
+
+  test("every receiver form links, keeping the first line and the count", async (t) => {
+    const g = await index(t, {
+      "gate.py": SERVICE,
+      "app.py": [
+        "from gate import Gate", // 0
+        "def param(gate):", // 1
+        "    gate.admit()", // 2
+        "    gate.admit()", // 3
+        "def local():", // 4
+        "    g = make()", // 5
+        "    g.admit()", // 6
+        "def result():", // 7
+        "    make().admit()", // 8
+        "def item(xs):", // 9
+        "    (xs)[0].admit()", // 10
+        "def literal():", // 11
+        "    ''.admit()", // 12
+        "def on_class():", // 13
+        "    Gate.admit()", // 14
+        "def free(self, cls):", // 15
+        "    self.admit()", // 16
+        "class Other:", // 17
+        "    def attr(self):", // 18
+        "        self.a.admit()", // 19
+        "    def own(self):", // 20
+        "        self.admit()", // 21
+        "    @classmethod", // 22
+        "    def make(cls):", // 23
+        "        cls.admit()", // 24
+      ].join("\n"),
+    });
+    const link = (from: string, line: number, count = 1) => ({
+      from: `app.py:${from}`,
+      to: "gate.py:Gate.admit",
+      count,
+      line,
+      candidates: 1,
+    });
+    assert.deepEqual(mayCalls(g), [
+      link("free", 16),
+      link("item", 10),
+      link("literal", 12),
+      link("local", 6),
+      link("on_class", 14),
+      link("Other.attr", 19),
+      link("Other.make", 24),
+      link("Other.own", 21),
+      link("param", 2, 2),
+      link("result", 8),
+    ]);
+    assert.equal(g.stats.links.MayCall, 10);
+    assert.equal(g.stats.unresolvedCalls, 11, "still counted as unresolved");
+    const acquire = g.nodes.find((n) => n.data?.qname === "Gate.admit");
+    assert.equal(acquire?.data?.fanIn, 0);
+  });
+
+  test("no link for super(), plain names, module functions, libraries, dunders and standard names", async (t) => {
+    const g = await index(t, {
+      "lib/__init__.py": "",
+      "lib/util.py": "",
+      "gate.py": `${SERVICE}\n    def __custom__(self): pass\n`,
+      "app.py": [
+        "import requests",
+        "import lib.util",
+        "from lib import util as u",
+        "from sdk import Client",
+        "class K:",
+        "    def go(self):",
+        "        super().admit()",
+        "def run(x, admit):",
+        "    admit()",
+        "    u.admit()",
+        "    lib.util.admit()",
+        "    requests.admit()",
+        "    requests.a.admit()",
+        "    requests.Session().admit()",
+        "    Client().items[0].admit()",
+        "    (requests.get()).admit()",
+        "    x.__custom__()",
+        "    x.find()",
+      ].join("\n"),
+    });
+    assert.deepEqual(mayCalls(g), []);
+  });
+
+  test("a resolved call is only a Call; Call wins over MayCall for the same pair", async (t) => {
+    const g = await index(t, {
+      "gate.py": SERVICE,
+      "app.py": [
+        "class K:",
+        "    def advance(self): pass",
+        "    def go(self, x):",
+        "        self.advance()",
+        "        x.advance()",
+      ].join("\n"),
+    });
+    assert.deepEqual(mayCalls(g), []);
+    assert.deepEqual(edges(g, "Call"), ["app.py:K.go -> app.py:K.advance@3"]);
+  });
+
+  test("8 candidates are linked, 9 are not", async (t) => {
+    const eight = mayCalls(await index(t, { ...classes(8), "app.py": caller }));
+    assert.equal(eight.length, 8);
+    assert.ok(eight.every((l) => "candidates" in l && l.candidates === 8));
+    assert.deepEqual(mayCalls(await index(t, { ...classes(9), "app.py": caller })), []);
+  });
+
+  test("functions and test-file methods are not candidates, but test callers are linked", async (t) => {
+    const none = await index(t, {
+      "tests/fake.py": "class Fake:\n    def launch(self): pass\n",
+      "fn.py": "def launch(): pass\n",
+      "app.py": caller,
+    });
+    assert.deepEqual(mayCalls(none), []);
+    const fromTest = await index(t, { ...classes(1), "tests/test_a.py": caller });
+    assert.deepEqual(froms(fromTest), ["tests/test_a.py:run"]);
+  });
+
+  test("Python and JS/TS never link to each other", async (t) => {
+    const g = await index(t, {
+      "gate.py": "class P:\n    def launch(self): pass\n",
+      "gate.ts": "export class T { ignite() {} }\n",
+      "app.py": "def run(x):\n    x.ignite()\n",
+      "use.js": "export function run(x) { x.launch(); }\n",
+    });
+    assert.deepEqual(mayCalls(g), []);
+  });
+
+  test("the output does not depend on the order of the input files", async (t) => {
+    const root = tempDir(t);
+    writeFiles(root, { ...classes(2), "app.py": caller });
+    await initPython();
+    const input = walkSources(root);
+    const strip = (g: BuiltinGraph) => JSON.stringify([g.links, g.stats.links]);
+    const reversed = { ...input, files: [...input.files].reverse() };
+    const forward = buildIndexFrom(root, "r", input);
+    assert.equal(forward.stats.links.MayCall, 2);
+    assert.equal(strip(forward), strip(buildIndexFrom(root, "r", reversed)));
   });
 });

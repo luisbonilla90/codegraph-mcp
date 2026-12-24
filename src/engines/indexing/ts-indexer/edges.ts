@@ -3,7 +3,6 @@ import { stableId } from "../index-common.ts";
 import type { FileCtx, TsContext } from "./context.ts";
 import { isDeclarationName, moduleExportsValues, propertyNameText, unwrapExpression } from "./entities.ts";
 import { lineAt } from "./metrics.ts";
-import { STANDARD_NAMES } from "./standard-names.ts";
 
 /** True when `sym` is an import binding of a module that is not an indexed file. */
 export function isExternalImport(ctx: TsContext, sym: ts.Symbol): boolean {
@@ -161,17 +160,11 @@ function visitHeritage(s: Scope, node: ts.ClassLikeDeclaration | ts.InterfaceDec
   }
 }
 
-/** More members than this share the name: the link would be noise. */
-const MAX_CANDIDATES = 8;
-
 /** Unresolved `x.name()`: a MayCall link to every repo member called `name`. */
 function recordMayCall(s: Scope, node: ts.CallExpression, own: string): void {
   const callee = unwrapExpression(node.expression);
-  if (!ts.isPropertyAccessExpression(callee) || STANDARD_NAMES.has(callee.name.text)) return;
-  const ids = s.ctx.members.get(callee.name.text) ?? [];
-  if (ids.length > MAX_CANDIDATES) return;
-  const data = { line: nodeLine(s, node), candidates: ids.length };
-  for (const id of ids) s.ctx.builder.addLink("MayCall", own, id, data);
+  if (!ts.isPropertyAccessExpression(callee)) return;
+  s.ctx.members.link(s.ctx.builder, own, callee.name.text, nodeLine(s, node));
 }
 
 function visitCall(s: Scope, node: ts.CallExpression | ts.NewExpression, own: string): void {
