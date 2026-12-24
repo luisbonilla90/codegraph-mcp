@@ -4,7 +4,6 @@ import { z } from "zod";
 import type { Config } from "./config.ts";
 import { BaseError, NotFoundError, QueryError, UnsafeQueryError } from "./contracts/errors.ts";
 import type { IndexStats } from "./contracts/graph.ts";
-import { diffVsBase } from "./diff-tool.ts";
 import { summarize } from "./indexer.ts";
 import { type LogFields, errorFields, hashQuery, logEvent } from "./logger.ts";
 import { type Manager, createManager, defaultServerDeps } from "./managers/codegraph-manager.ts";
@@ -65,7 +64,7 @@ type ToolInput = Tool["inputSchema"];
 
 const toInputSchema = (schema: z.ZodType): ToolInput => z.toJSONSchema(schema, { target: "draft-7" }) as ToolInput;
 
-type ToolCtx = { config: Config; deps: ServerDeps; manager: Manager; name: string; meta: ToolMeta };
+type ToolCtx = { config: Config; manager: Manager; name: string; meta: ToolMeta };
 type ToolDef = {
   name: string;
   description: string;
@@ -173,9 +172,9 @@ const TOOL_TABLE: ToolDef[] = [
     description:
       "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch). Reports files and entities added/removed, entities changed in place (entities.modified: signature or body), entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run. Changes outside any entity (imports, top-level constants) and comment-only edits show only as a modified file; a moved entity is removed + added. The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
     inputSchema: toInputSchema(DiffArgsSchema),
-    run: async (args, { config, deps, name }) => {
+    run: async (args, { manager, name }) => {
       const a = parse(DiffArgsSchema, name, args);
-      return json(await diffVsBase(config, a, deps));
+      return json(await manager.diffVsBase(a));
     },
   },
 ];
@@ -241,7 +240,7 @@ async function runTool(
   try {
     const tool = TOOL_TABLE.find((t) => t.name === name);
     if (!tool) return text(`Unknown tool: ${name}`, true);
-    return await tool.run(toolArgs, { config, deps, manager: createManager(config, deps), name, meta });
+    return await tool.run(toolArgs, { config, manager: createManager(config, deps), name, meta });
   } catch (error) {
     // A cypher_read error can echo the query (guard, parser): log its class and the query hash only.
     // Domain errors (not found, query, base) carry safe messages. Any other error (store, unknown) may embed

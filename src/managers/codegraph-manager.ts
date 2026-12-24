@@ -2,6 +2,7 @@ import { indexPathFor, loadGraph } from "../access/index-access.ts";
 import type { Config } from "../config.ts";
 import type { Graph } from "../contracts/graph.ts";
 import type { GraphStore } from "../contracts/store.ts";
+import { diffVsBase } from "../diff-tool.ts";
 import { listEntityRelationships, listFileEntities } from "../graph.ts";
 import { assertDirectory, runIndexer } from "../indexer.ts";
 import { type Logger, NOOP_LOGGER } from "../logger.ts";
@@ -21,7 +22,10 @@ export const NO_STORE_MESSAGE =
 
 export type Manager = ReturnType<typeof createManager>;
 
-/** The use cases: startup check, indexing, shutdown and the queries (bring the graph up to date, then ask an engine). */
+/**
+ * The use cases: startup check, indexing, shutdown, the queries (bring the graph up to date, then ask an engine)
+ * and the diff against the base branch.
+ */
 export function createManager(config: Config, deps: ServerDeps) {
   /** The JSON index, up to date; works without a graph store. */
   async function freshIndex(): Promise<Graph> {
@@ -54,5 +58,6 @@ export function createManager(config: Config, deps: ServerDeps) {
     testsFor: (targets: Target[]) => withGraph((g, repo) => testsFor(g, repo, targets)),
     cypherRead: (query: string, params: Record<string, unknown>) =>
       withGraph((g, repo) => cypherRead(g, repo, query, params)),
+    diffVsBase: (args: { base?: string; maxItems?: number }) => diffVsBase(config, args, deps),
   };
 }
