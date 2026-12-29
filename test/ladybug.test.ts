@@ -1,10 +1,12 @@
 // LadybugDB backend: always runs (embedded, temp dirs, no server). Shared store contract plus
 // Ladybug-specific behaviour: typed columns, atomic file swap, reopen on change, read-only guard.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { csvField, writeCsv } from "../src/access/graph-store/csv.ts";
 import {
   type ColumnType,
   LadybugStore,
@@ -199,6 +201,199 @@ describe("LadybugStore", () => {
     }
   });
 
+  /** Strings CSV could confuse: null against empty, quotes, separators, line breaks, escapes, long ones. */
+  const ODD = [
+    "",
+    "NULL",
+    "null",
+    " lead and trail ",
+    'q"uote',
+    '"',
+    '""',
+    '","',
+    "ap'os",
+    "com,ma",
+    "new\nline",
+    "\n",
+    "cr\r\nlf",
+    "cr\ronly",
+    "tab\there",
+    "back\\slash",
+    "end\\",
+    '\\"',
+    "\\n",
+    "a\u0001\u000b\u000cb",
+    "a\u0000b",
+    "a\u2028b",
+    "\ufeffbom",
+    "a\ud800b",
+    "\u00f1and\u00fa \ud83d\ude80",
+    "[x] {y} a|b *?",
+    "x".repeat(3_000_000),
+    '"\n,'.repeat(100_000),
+  ];
+
+  test("every value is read back as it was: null, empty, odd characters, long fields, string lists", async (t) => {
+    const s = new LadybugStore(join(tempDir(t), "lb"));
+    // What a UTF-8 round trip keeps: a lone surrogate becomes U+FFFD, as it did when bound as a parameter.
+    const stored = (v: string) => Buffer.from(v).toString();
+    const nodes = ODD.map((v, i) => ({
+      label: "Function",
+      props: { id: `n${i}`, repo: "r", kind: "Function", name: v, qname: v, external: [v, "z", ""], note: v },
+    }));
+    nodes.push({ label: "Entity", props: { id: "bare", repo: "r" } } as unknown as (typeof nodes)[number]);
+    try {
+      await s.replaceRepo({
+        repo: "r",
+        nodes,
+        rels: ODD.map((v, i) => ({ type: "CALLS", s: `n${i}`, t: "bare", p: { usage: v } })),
+        roots: ["n0"],
+        meta: { path: "/r", head: null, generator: "g", stats: "{}" },
+      });
+      const q = (query: string) => s.rawQuery("r", query, {}, { maxRows: 1000 });
+      const rows = await q(
+        "MATCH (n:CodeNode)-[c:CALLS]->() RETURN n.id AS id, n.name AS name, n.qname AS qname, n.external AS external, n.extra AS extra, c.usage AS usage, c.line AS line",
+      );
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      assert.equal(rows.length, ODD.length);
+      for (const [i, v] of ODD.entries()) {
+        const r = byId.get(`n${i}`);
+        assert.deepEqual(
+          [r?.name, r?.qname, r?.external, r?.usage, r?.line, JSON.parse(r?.extra as string).note],
+          [stored(v), stored(v), [stored(v), "z", ""], stored(v), null, v],
+          `value ${i}: ${JSON.stringify(v.slice(0, 40))}`,
+        );
+      }
+      assert.deepEqual(
+        await q(
+          "MATCH (n:CodeNode) WHERE n.id = 'bare' RETURN n.name AS name, n.startLine AS line, n.exported AS exported, n.external AS external, n.extra AS extra",
+        ),
+        [{ name: null, line: null, exported: null, external: null, extra: null }],
+      );
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("lists that are all empty, or empty before a filled one, are kept", async (t) => {
+    const s = new LadybugStore(join(tempDir(t), "lb"));
+    const load = async (lists: string[][]) => {
+      await s.replaceRepo({
+        repo: "r",
+        nodes: lists.map((external, i) => ({ label: "File", props: { id: `n${i}`, repo: "r", external } })),
+        rels: [],
+        roots: [],
+        meta: { path: "/r", head: null, generator: "g", stats: "{}" },
+      });
+      const rows = await s.rawQuery("r", "MATCH (n:CodeNode) RETURN n.external AS e ORDER BY n.id", {}, {});
+      return rows.map((r) => r.e);
+    };
+    try {
+      for (const lists of [[[]], [[], []], [[], ["a"], [], ["b", "c"]]]) assert.deepEqual(await load(lists), lists);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("relationships and roots without both ends are left out, not a failed load", async (t) => {
+    const s = new LadybugStore(join(tempDir(t), "lb"));
+    const node = (id: string) => ({ label: "File", props: { id, repo: "r" } });
+    try {
+      await s.replaceRepo({
+        repo: "r",
+        nodes: [node("a"), node("b")],
+        rels: [
+          { type: "CALLS", s: "a", t: "b", p: {} },
+          { type: "CALLS", s: "a", t: "gone", p: {} },
+          { type: "IMPORTS", s: "gone", t: "b", p: {} },
+        ],
+        roots: ["a", "gone"],
+        meta: { path: "/r", head: null, generator: "g", stats: "{}" },
+      });
+      assert.deepEqual(await s.rawQuery("r", "MATCH (x)-[e]->(y) RETURN label(e) AS t, y.id AS y ORDER BY t", {}, {}), [
+        { t: "CALLS", y: "b" },
+        { t: "CONTAINS", y: "a" },
+      ]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("database directories with quotes, backslashes and glob characters load", async (t) => {
+    const names = [
+      "it's",
+      'q"uote',
+      "back\\slash",
+      "end\\",
+      "br[a]ck",
+      "[",
+      "]",
+      "st*r?",
+      "{a,b}",
+      "mix\\[*'x",
+      "sp ace \u00f1",
+      "new\nline",
+      "~ $HOME #%!()",
+    ];
+    for (const name of names) {
+      const s = new LadybugStore(join(tempDir(t), name, "lb"));
+      try {
+        await s.replaceRepo(buildProjection(graph("foo"), "r"));
+        assert.equal((await s.findByName("r", "foo", 5)).length, 1, JSON.stringify(name));
+        assert.deepEqual(readdirSync(s.dir), [dbFileName("r")], JSON.stringify(name));
+      } finally {
+        await s.close();
+      }
+    }
+  });
+
+  test("a load error names no key, line or path of the load files", async (t) => {
+    const s = new LadybugStore(join(tempDir(t), "lb"));
+    try {
+      const broken = buildProjection(graph("foo"), "r");
+      broken.nodes.push({ label: "File", props: { ...broken.nodes[1].props, id: "secret-key" } });
+      broken.nodes.push({ label: "File", props: { ...broken.nodes[1].props, id: "secret-key" } });
+      await assert.rejects(s.replaceRepo(broken), {
+        message: "Graph load failed while copying CodeNode: Copy exception",
+      });
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("a full disk fails the load clearly and leaves the previous database", async (t) => {
+    const dir = join(tempDir(t), "lb");
+    const s = new LadybugStore(dir);
+    try {
+      await s.replaceRepo(buildProjection(graph("foo"), "r"));
+      const full = t.mock.method(fs, "writeFileSync", () => {
+        throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(s.replaceRepo(buildProjection(graph("bar"), "r")), {
+          message: "Could not write the graph load file (ENOSPC)",
+        });
+      } finally {
+        full.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.deepEqual(readdirSync(dir), [dbFileName("r")]);
+      assert.equal((await s.findByName("r", "foo", 5)).length, 1);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("load files are private, never overwrite one, and hold quoted values or nothing", (t) => {
+    const file = join(tempDir(t), "rows.csv");
+    assert.equal(writeCsv(file, [["a", null, "", 0, false, 'q"']]), 1);
+    assert.equal(readFileSync(file, "utf-8"), '"a",,"","0","false","q"""\n');
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.throws(() => writeCsv(file, []), { message: "Could not write the graph load file (EEXIST)" });
+    assert.throws(() => csvField(["a"]), TypeError);
+  });
+
   test("git history: commits, churn and co-changes per file", async (t) => {
     const g = graph("foo");
     g.nodes.push({ id: "f2", name: "b.ts", type: "File", parent_id: "root", data: {} });
@@ -238,6 +433,7 @@ describe("LadybugStore", () => {
   test("stale build directories of dead processes are swept; live ones are kept", async (t) => {
     const dir = join(tempDir(t), "lb");
     mkdirSync(join(dir, ".build-999999999-abc"), { recursive: true });
+    writeFileSync(join(dir, ".build-999999999-abc", "rows.csv"), '"left by a killed load"\n');
     mkdirSync(join(dir, `.build-${process.ppid}-def`), { recursive: true });
     const s = new LadybugStore(dir);
     try {

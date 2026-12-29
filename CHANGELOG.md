@@ -7,6 +7,8 @@
   spaces, tabs, newlines or non-ASCII characters now get their history too; stores are reloaded once.
 - Faster re-index: a running process reads the git history again only when HEAD, the UTC day or the repository's git
   settings change (about 1 s less per re-index on a repo of 700 files). The 180-day window now starts at midnight UTC.
+- Faster graph loading: the store is bulk-loaded with `COPY` from private CSV files, removed after the load (about 2 s
+  less per index on a repo of 700 files, with half the peak memory). The graph is the same.
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
   under `$CODEGRAPH_HOME/worktrees/`.
 - Answers sent to MCP clients start with a `codegraph: {...}` line naming the root, branch and commit examined; a client

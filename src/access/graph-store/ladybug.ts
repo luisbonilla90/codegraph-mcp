@@ -15,6 +15,7 @@ import {
 } from "../../contracts/store.ts";
 import { byCodeUnit } from "../../utilities/compare.ts";
 import { onExit } from "../../utilities/fsutil.ts";
+import { CSV_OPTIONS, pathLiteral, writeCsv } from "./csv.ts";
 import { CORE_REL_TYPES, chunks, groupBy, isScalar } from "./projection.ts";
 import { assertSafeReadQuery } from "./query-guard.ts";
 
@@ -22,6 +23,7 @@ import { assertSafeReadQuery } from "./query-guard.ts";
 // under $CODEGRAPH_HOME/ladybug. No server, no network. A reload builds a fresh file in a private
 // temporary directory next to the old one and renames it into place, so readers (other MCP
 // servers, opened read-only) never see a half-loaded graph; they reopen when the file changes.
+// The build bulk-loads with COPY from CSV files written in that directory (see csv.ts).
 // Within a process, all work on one repo is serialized. The read-only database is cached; each read
 // gets its own connection: an executed prepared statement pins buffer pool memory until it is
 // garbage collected or its connection is closed, and the API cannot close a statement.
@@ -113,8 +115,6 @@ export function toColumns(props: Row, columns: [string, string, ColumnType][]): 
 
 const ident = (c: string) => `\`${c}\``;
 const ddlColumns = (cols: [string, string, ColumnType][]) => cols.map(([, c, t]) => `${ident(c)} ${t}`).join(", ");
-const castMap = (cols: [string, string, ColumnType][]) =>
-  [...cols.map(([, c, t]) => `${ident(c)}: CAST(r.${ident(c)} AS ${t})`), "extra: CAST(r.extra AS STRING)"].join(", ");
 
 const ENTITY_FIELDS =
   "n.id AS id, n.kind AS kind, n.file AS file, coalesce(n.qname, n.name) AS qname, n.startLine AS startLine, " +
@@ -160,6 +160,24 @@ async function drain(r: InstanceType<typeof lbug.QueryResult>, maxRows: number):
     return out;
   } finally {
     r.close();
+  }
+}
+
+/**
+ * Loads `rows` into `table` through a CSV file in `work`, removed again. The engine's message quotes
+ * the offending line, key or path, and reaches the client: only its kind is kept.
+ */
+async function copyRows(conn: Conn, work: string, table: string, rows: Iterable<unknown[]>, pair = ""): Promise<void> {
+  const file = join(work, "rows.csv");
+  try {
+    if (writeCsv(file, rows) === 0) return;
+    const query = `COPY ${table} FROM ${pathLiteral(file)} (${CSV_OPTIONS}${pair})`;
+    await run(conn, query).catch((e: Error) => {
+      const kind = /^([A-Z][a-z]+(?: [a-z]+)? exception):/.exec(e.message)?.[1] ?? "engine error";
+      throw new Error(`Graph load failed while copying ${table}: ${kind}`);
+    });
+  } finally {
+    rmSync(file, { force: true });
   }
 }
 
@@ -450,7 +468,7 @@ export class LadybugStore implements GraphStore {
         const conn = new lbug.Connection(db);
         try {
           await conn.init();
-          await this.load(conn, p);
+          await this.load(conn, p, work);
         } finally {
           await conn.close();
           await db.close();
@@ -464,7 +482,8 @@ export class LadybugStore implements GraphStore {
     });
   }
 
-  private async load(conn: Conn, p: Projection): Promise<void> {
+  /** Fills an empty database in the build directory `work` with the projection. */
+  private async load(conn: Conn, p: Projection, work: string): Promise<void> {
     const relTypes = [...new Set([...CORE_REL_TYPES, ...p.rels.map((r) => r.type)])].sort(byCodeUnit);
     await run(conn, `CREATE NODE TABLE CodeNode(${ddlColumns(NODE_COLUMNS)}, extra STRING, PRIMARY KEY (id))`);
     await run(
@@ -477,35 +496,52 @@ export class LadybugStore implements GraphStore {
       // type comes from relType(): always [A-Z_][A-Z0-9_]*.
       await run(conn, `CREATE REL TABLE ${ident(type)}(${pairs}, ${ddlColumns(REL_COLUMNS)}, extra STRING)`);
     }
-    for (const c of chunks(p.nodes, BATCH)) {
-      const rows = c.map((n) => toColumns(n.props, NODE_COLUMNS));
-      await run(conn, `UNWIND $rows AS r CREATE (n:CodeNode {${castMap(NODE_COLUMNS)}})`, { rows });
-    }
-    for (const [type, rels] of groupBy(p.rels, (r) => r.type)) {
-      for (const c of chunks(rels, BATCH)) {
-        const rows = c.map((r) => ({ s: r.s, t: r.t, ...toColumns(r.p, REL_COLUMNS) }));
-        await run(
-          conn,
-          `UNWIND $rows AS r MATCH (a:CodeNode {id: r.s}), (b:CodeNode {id: r.t}) CREATE (a)-[:${ident(type)} {${castMap(REL_COLUMNS)}}]->(b)`,
-          { rows },
-        );
+    // CSV cannot carry string lists: those columns load as null and are set afterwards.
+    const lists = new Map<string, { id: unknown; v: unknown }[]>(
+      NODE_COLUMNS.filter(([, , t]) => t === "STRING[]").map(([, c]) => [c, []]),
+    );
+    const ids = new Set<unknown>();
+    function* nodeRows() {
+      for (const n of p.nodes) {
+        const row = toColumns(n.props, NODE_COLUMNS);
+        ids.add(row.id);
+        yield [
+          ...NODE_COLUMNS.map(([, c]) => {
+            const list = lists.get(c);
+            if (!list) return row[c];
+            if (row[c] !== null) list.push({ id: row.id, v: row[c] });
+            return null;
+          }),
+          row.extra,
+        ];
       }
+    }
+    await copyRows(conn, work, "CodeNode", nodeRows());
+    for (const [column, values] of lists) {
+      const set = `SET n.${ident(column)} = CAST(r.v AS STRING[])`;
+      for (const rows of chunks(values, BATCH)) {
+        await run(conn, `UNWIND $rows AS r MATCH (n:CodeNode {id: r.id}) ${set}`, { rows });
+      }
+    }
+    const relRow = (s: string, t: string, props: Row) => {
+      const row = toColumns(props, REL_COLUMNS);
+      return [s, t, ...REL_COLUMNS.map(([, c]) => row[c]), row.extra];
+    };
+    for (const [type, rels] of groupBy(p.rels, (r) => r.type)) {
+      // A relationship without both ends is left out (COPY would fail the whole load).
+      function* rows() {
+        for (const r of rels) if (ids.has(r.s) && ids.has(r.t)) yield relRow(r.s, r.t, r.p);
+      }
+      const pair = type === "CONTAINS" ? ", from='CodeNode', to='CodeNode'" : "";
+      await copyRows(conn, work, ident(type), rows(), pair);
     }
     await run(
       conn,
       "CREATE (r:CodeRepo {id: $repo, path: $path, head: $head, generator: $generator, loadedAt: current_timestamp(), stats: $stats})",
       { repo: p.repo, ...p.meta },
     );
-    for (const c of chunks(p.roots, BATCH)) {
-      await run(
-        conn,
-        "UNWIND $roots AS id MATCH (r:CodeRepo {id: $repo}), (n:CodeNode {id: id}) CREATE (r)-[:CONTAINS]->(n)",
-        {
-          repo: p.repo,
-          roots: c,
-        },
-      );
-    }
+    const roots = p.roots.filter((id) => ids.has(id)).map((id) => relRow(p.repo, id, {}));
+    await copyRows(conn, work, "CONTAINS", roots, ", from='CodeRepo', to='CodeNode'");
   }
 
   async close(): Promise<void> {

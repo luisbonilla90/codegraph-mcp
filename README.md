@@ -29,7 +29,8 @@ Start here: [what it is and how it works](https://github.com/luisbonilla90/codeg
 - Graph store behind one port (`src/contracts/store.ts`), implemented by LadybugDB (`src/access/graph-store/ladybug.ts`); domain queries
   never see the dialect and a contract test suite pins the port for any future adapter. Reloaded per repo when the
   working tree changes (stat + HEAD check before each query, lock file across processes). The JSON index stays
-  the source of truth.
+  the source of truth. A load bulk-copies from CSV files (mode 0600, names and paths as in the graph, no source code)
+  written next to the database being built and removed with that directory.
 
 ## Architecture
 
@@ -259,7 +260,7 @@ Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself s
 | `test/diff.test.ts`         | unit                     | graph diff: files, entities, edges, broken dependents, determinism                                                                           |
 | `test/diff-tool.test.ts`    | MCP, in-process          | `diff_vs_base`: output, errors, dirty flag, caps, logging                                                                                    |
 | `test/worktrees.test.ts`    | MCP, in-process (git)    | `worktree`: validation, one index per worktree, cleanup, open-store cap, the `codegraph:` line                                               |
-| `test/ladybug.test.ts`      | integration (embedded)   | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback                                                    |
+| `test/ladybug.test.ts`      | integration (embedded)   | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback, values and paths through CSV                     |
 
 **For refactors** (for example, moving indexing or queries onto worker threads or processes):
 `e2e`, `server` and `cli` only use the public surface (MCP tools, CLI, files on disk), so
