@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { resolveBase } from "../src/access/repository/base.ts";
 import { BaseError } from "../src/contracts/errors.ts";
-import { gitRepo, tempDir } from "./helpers.ts";
+import { gitRepo, gitShim, tempDir } from "./helpers.ts";
 
 async function failure(p: Promise<unknown>): Promise<BaseError> {
   try {
@@ -117,5 +117,87 @@ describe("resolveBase", () => {
     const e = await failure(resolveBase(`${clone}/c`, { base: "origin/main" }));
     assert.equal(e.code, "no-merge-base");
     assert.match(e.message, /shallow/);
+  });
+
+  /** `feature` shares history with a local `master` only: origin/HEAD points at an unrelated history. */
+  function unrelatedOriginHead(t: Parameters<typeof gitRepo>[0]) {
+    const r = gitRepo(t, { "a.ts": "1\n" });
+    r.git("branch", "-m", "main", "master");
+    r.git("checkout", "-q", "--orphan", "island");
+    const island = r.commit("island root");
+    r.git("update-ref", "refs/remotes/origin/main", island);
+    r.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    r.git("checkout", "-q", "-b", "feature", "master");
+    r.git("branch", "-D", "-q", "island");
+    return { r, island };
+  }
+
+  test("an automatic base without common history is skipped for the next default name", async (t) => {
+    const { r } = unrelatedOriginHead(t);
+    const sha = r.git("rev-parse", "master").trim();
+    const shim = gitShim(t);
+    const got = await resolveBase(r.root, {});
+    assert.deepEqual(got, {
+      ref: "master",
+      source: "default",
+      refSha: sha,
+      sha,
+      head: sha,
+      skipped: ["origin/main"],
+    });
+    // origin/HEAD and the default name origin/main are one candidate: one merge-base for it, one for master.
+    assert.equal(shim.calls().filter((c) => c.includes("merge-base")).length, 2);
+  });
+
+  test("a second name of a commit already tried is recorded without another merge-base", async (t) => {
+    const { r, island } = unrelatedOriginHead(t);
+    r.git("update-ref", "refs/heads/main", island);
+    const shim = gitShim(t);
+    const got = await resolveBase(r.root, {});
+    assert.deepEqual([got.ref, got.skipped], ["master", ["origin/main", "main"]]);
+    assert.equal(shim.calls().filter((c) => c.includes("merge-base")).length, 2);
+  });
+
+  test("an explicit base or CODEGRAPH_BASE_BRANCH without common history is not replaced", async (t) => {
+    const { r } = unrelatedOriginHead(t);
+    for (const o of [{ base: "origin/main" }, { envBase: "origin/main" }]) {
+      const e = await failure(resolveBase(r.root, o));
+      assert.equal(e.code, "no-merge-base");
+      assert.equal(e.message, "HEAD and 'origin/main' share no history");
+    }
+  });
+
+  test("when no candidate shares history the error lists what was tried", async (t) => {
+    const r = gitRepo(t, { "a.ts": "1\n" });
+    r.git("branch", "develop");
+    r.git("checkout", "-q", "--orphan", "island");
+    r.commit("island root");
+    const e = await failure(resolveBase(r.root, {}));
+    assert.equal(e.code, "no-merge-base");
+    assert.equal(
+      e.message,
+      "HEAD shares no history with any base tried: 'main', 'develop'; pass base or set CODEGRAPH_BASE_BRANCH",
+    );
+  });
+
+  test("a shallow clone tries no other candidate", async (t) => {
+    const r = gitRepo(t, { "a.ts": "1\n" });
+    r.commit("two");
+    r.git("checkout", "-q", "-b", "feature");
+    r.commit("three");
+    r.git("checkout", "-q", "main");
+    r.commit("four");
+    const clone = tempDir(t);
+    execFileSync("git", ["clone", "-q", "--depth", "1", "--no-single-branch", `file://${r.root}`, `${clone}/c`], {
+      stdio: "ignore",
+    });
+    execFileSync("git", ["-C", `${clone}/c`, "checkout", "-q", "feature"], { stdio: "ignore" });
+    const shim = gitShim(t);
+    const e = await failure(resolveBase(`${clone}/c`, {}));
+    assert.equal(
+      e.message,
+      "HEAD and 'origin/main' share no history (shallow clone: fetch more history, e.g. git fetch --unshallow)",
+    );
+    assert.equal(shim.calls().filter((c) => c.includes("merge-base")).length, 1);
   });
 });

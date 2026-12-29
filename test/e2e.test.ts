@@ -232,7 +232,7 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
       },
     ]);
     assert.deepEqual(await answer("list_file_entities", { path: ".hidden/secret.py" }), {
-      content: [{ type: "text", text: "File not found: .hidden/secret.py" }],
+      content: [{ type: "text", text: "Not indexed: .hidden/secret.py (excluded directory)" }],
       isError: true,
     });
 

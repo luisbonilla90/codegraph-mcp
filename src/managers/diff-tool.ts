@@ -15,7 +15,7 @@ import { type ServerDeps, ensureFresh, syncDeps } from "./sync.ts";
 const MAX_TEST_TARGETS = 50;
 
 export type DiffVsBaseResult = {
-  base: { ref: string; source: string; refSha: string; sha: string };
+  base: { ref: string; source: string; refSha: string; sha: string; skipped?: string[] };
   head: { sha: string; dirty: boolean };
   files: GraphDiff["files"];
   entities: GraphDiff["entities"];
@@ -43,6 +43,12 @@ export async function diffVsBase(
   const dirty = workTreeDirty(config, base.head);
 
   const notes: string[] = [];
+  if (base.skipped) {
+    const skipped = base.skipped.map((ref) => `'${ref}'`).join(", ");
+    notes.push(
+      `Compared with '${base.ref}': HEAD shares no history with ${skipped} (skipped). Pass base or set CODEGRAPH_BASE_BRANCH to compare with another.`,
+    );
+  }
   if (base.sha === base.head) {
     notes.push(
       `HEAD is the merge-base with '${base.ref}' (you are on the base branch or it has not diverged): the diff shows only uncommitted work.`,
@@ -101,7 +107,13 @@ export async function diffVsBase(
     ms: Date.now() - t0,
   });
   return {
-    base: { ref: base.ref, source: base.source, refSha: base.refSha, sha: base.sha },
+    base: {
+      ref: base.ref,
+      source: base.source,
+      refSha: base.refSha,
+      sha: base.sha,
+      ...(base.skipped ? { skipped: base.skipped } : {}),
+    },
     head: { sha: base.head, dirty },
     files: diff.files,
     entities: diff.entities,

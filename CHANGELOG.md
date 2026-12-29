@@ -6,6 +6,13 @@
 - Test lists are no longer cut silently: tests are searched over the whole call graph (not only up to `depth`), listed
   closest first, capped at 200 instead of 60, and `impact`, `estimate_change` and `diff_vs_base` add `testsTotal` and
   `testsTruncated`. In `diff_vs_base` a cut also sets `truncated`.
+- A path left out of the index by a rule answers `Not indexed: <path> (<reason>)` instead of `File not found` (or
+  `Entity not found`), for paths inside the root only.
+- `diff_vs_base`: an automatically picked base that shares no history with `HEAD` is skipped for the next default name;
+  the answer adds `base.skipped` and a note. `base` and `CODEGRAPH_BASE_BRANCH` are never replaced.
+- A file that disappears from a worktree during a call gives `the worktree changed while being examined; retry`
+  instead of a raw file error.
+- Every `error` and `guard.reject` log event of a tool carries a `code`.
 - `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
 - `estimate_change` says `no test found before the search limit`, and does not score it, when the search for tests was cut.
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index

@@ -1,7 +1,15 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { BaseError, NotFoundError, QueryError, UnsafeQueryError, WorktreeError } from "../contracts/errors.ts";
+import {
+  BaseError,
+  NotFoundError,
+  QueryError,
+  UnsafeQueryError,
+  WorktreeError,
+  codeOf,
+  withCode,
+} from "../contracts/errors.ts";
 import type { IndexStats } from "../contracts/graph.ts";
 import { type Manager, createManager, defaultServerDeps } from "../managers/codegraph-manager.ts";
 import { type RootFacts, type Selection, describeRoot, selectRoot, useRoot } from "../managers/roots.ts";
@@ -222,7 +230,7 @@ const text = (value: string, isError = false): ToolResult =>
 
 function parse<T>(schema: z.ZodType<T>, tool: string, args: unknown): T {
   const parsed = schema.safeParse(args ?? {});
-  if (!parsed.success) throw new Error(`Invalid arguments for ${tool}: ${parsed.error}`);
+  if (!parsed.success) throw withCode("invalid-args", new Error(`Invalid arguments for ${tool}: ${parsed.error}`));
   return parsed.data;
 }
 
@@ -339,12 +347,13 @@ function failure(name: string, error: unknown, deps: ServerDeps, meta: ToolMeta,
     error instanceof BaseError ||
     error instanceof WorktreeError;
   const errorClass = Object(error).constructor.name;
+  const code = codeOf(error);
   const detail: LogFields =
     name === "cypher_read"
-      ? { errorClass, hash: meta.hash }
+      ? { errorClass, code, hash: meta.hash }
       : domain && !classOnly && !(error instanceof WorktreeError)
-        ? errorFields(error)
-        : { errorClass };
+        ? { code, ...errorFields(error) }
+        : { errorClass, code };
   if (error instanceof UnsafeQueryError) {
     meta.guard = "rejected";
     logEvent(deps.logger, "warn", "guard.reject", { tool: name, ...detail });

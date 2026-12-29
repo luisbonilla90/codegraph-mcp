@@ -44,7 +44,13 @@ export async function resolveTargets(g: GraphReader, repo: string, targets: Targ
   for (const t of targets) {
     const rows = t.name ? await g.entitiesNamed(repo, t.path, t.name) : await g.fileNode(repo, t.path);
     if (rows.length === 0) {
-      throw new QueryError(t.name ? `Entity not found: ${t.name} in ${t.path}` : `File not found: ${t.path}`);
+      if (!t.name) throw new QueryError(`File not found: ${t.path}`, "file-not-found", t.path);
+      const indexed = (await g.fileNode(repo, t.path)).length > 0;
+      throw new QueryError(
+        `Entity not found: ${t.name} in ${t.path}`,
+        "entity-not-found",
+        indexed ? undefined : t.path,
+      );
     }
     out.push(...rows.map(clean));
   }
