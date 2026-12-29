@@ -1,6 +1,8 @@
 import { indexPathFor, loadGraph } from "../access/index-access.ts";
 import { resolveBase } from "../access/repository/base.ts";
-import { workTreeDirty } from "../access/repository/repository-access.ts";
+import { listTree } from "../access/repository/git.ts";
+import { changedPaths, workTreeDirty } from "../access/repository/repository-access.ts";
+import type { Graph } from "../contracts/graph.ts";
 import { TEST_CAP, impact } from "../engines/analysis/queries.ts";
 import { type GraphDiff, diffGraphs } from "../engines/diff.ts";
 import { byCodeUnit } from "../utilities/compare.ts";
@@ -17,7 +19,8 @@ const MAX_TEST_TARGETS = 50;
 export type DiffVsBaseResult = {
   base: { ref: string; source: string; refSha: string; sha: string };
   head: { sha: string; dirty: boolean };
-  files: GraphDiff["files"];
+  /** `outsideGraph`: files with committed changes that neither graph holds; absent if the trees cannot be listed. */
+  files: GraphDiff["files"] & { outsideGraph?: number };
   entities: GraphDiff["entities"];
   edges: GraphDiff["edges"];
   brokenDependents: GraphDiff["brokenDependents"];
@@ -28,6 +31,20 @@ export type DiffVsBaseResult = {
   truncated: boolean;
   notes: string[];
 };
+
+/** Files changed from commit `baseSha` to HEAD (tree `headTree`) that are a File node in neither graph. */
+function countOutsideGraph(
+  directory: string,
+  { sha: baseSha, head }: { sha: string; head: string },
+  headTree: ReturnType<typeof listTree>,
+  graphs: Graph[],
+): number | undefined {
+  if (baseSha === head) return 0;
+  const baseTree = listTree(directory, baseSha);
+  if (!baseTree || !headTree) return undefined;
+  const covered = new Set(graphs.flatMap((g) => g.nodes.filter((n) => n.type === "File").map((n) => n.name)));
+  return changedPaths(baseTree, headTree).filter((path) => !covered.has(path)).length;
+}
 
 export async function diffVsBase(
   config: Config,
@@ -40,12 +57,21 @@ export async function diffVsBase(
   const head = loadGraph(indexPathFor(config));
   const built = await ensureBaseIndex(config, base.sha, deps.logger);
   const diff = diffGraphs(built.graph, head, { maxItems: args.maxItems });
-  const dirty = workTreeDirty(config, base.head);
+  const headTree = listTree(config.directory, base.head);
+  const dirty = workTreeDirty(config, base.head, headTree);
+  const outsideGraph = countOutsideGraph(config.directory, base, headTree, [built.graph, head]);
 
   const notes: string[] = [];
   if (base.sha === base.head) {
     notes.push(
       `HEAD is the merge-base with '${base.ref}' (you are on the base branch or it has not diverged): the diff shows only uncommitted work.`,
+    );
+  }
+  if (outsideGraph === undefined) {
+    notes.push("files.outsideGraph is not available: the committed trees cannot be listed.");
+  } else if (outsideGraph > 0) {
+    notes.push(
+      `files.outsideGraph: ${outsideGraph} file(s) with committed changes are not in the graph, so nothing here analyses them; uncommitted changes to such files are not counted.`,
     );
   }
   let tests: { testsToRun: string[]; testsTotal: number; testsTruncated: boolean } | undefined;
@@ -103,7 +129,7 @@ export async function diffVsBase(
   return {
     base: { ref: base.ref, source: base.source, refSha: base.refSha, sha: base.sha },
     head: { sha: base.head, dirty },
-    files: diff.files,
+    files: { ...diff.files, ...(outsideGraph === undefined ? {} : { outsideGraph }) },
     entities: diff.entities,
     edges: diff.edges,
     brokenDependents: diff.brokenDependents,

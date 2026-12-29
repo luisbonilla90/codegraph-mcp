@@ -74,7 +74,7 @@ Graph tools (need a graph store; each first brings the graph up to date):
 | `dependencies`    | `path`, `name?`, `depth?` (2)                                                                                                                                            | callees/used types transitively, imported files, external packages                                                                                   |
 | `estimate_change` | `targets[]`, `depth?` (3)                                                                                                                                                | raw signals + uncalibrated S/M/L/XL size with reasons + tests to run                                                                                 |
 | `tests_for`       | `path`, `name?`                                                                                                                                                          | `{ tests, total, truncated }`: test files reaching the target                                                                                        |
-| `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files, entities added, removed or changed in place (signature or body), new side-effect and introduced edges, broken dependents, tests to run |
+| `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files, entities added, removed or changed in place (signature or body), new side-effect and introduced edges, broken dependents, tests to run, `files.outsideGraph` |
 | `cypher_read`     | `query`, `params?`                                                                                                                                                       | read-only Cypher on LadybugDB (guarded, read-only connection, 10 s, 200 rows); `$repo` is bound                                                      |
 
 Test lists (`tests_for`, `impact.tests`, `estimate_change.testsToRun`, `diff_vs_base.testsToRun`) are searched over
@@ -85,6 +85,11 @@ tools add `testsTotal` and `testsTruncated` (`tests_for`: `total` and `truncated
 search cut by the 2000-node limit or a full store page; then the total counts only the tests found.
 `impact.summary.truncated` refers only to the dependents within `depth`, and `summary.depthLimited` says that there are
 more further out.
+
+`impact.possibleCallers` come from method names. When a call on a value of unknown type uses a standard-library name (or
+a Python dunder), or a name that more than 8 methods share, nothing is inferred and those methods are marked;
+`possibleCallers.excluded` (`{ total, truncated, items: [{ name, file, reason }] }`, up to 60, absent when empty) lists
+the marked targets, including the methods of a target class or file.
 
 ## Hardened: what changed
 
@@ -220,6 +225,12 @@ a subdirectory root whose tsconfig `extends` a file outside it reads that file f
 `brokenDependents` lists only dependents left behind in files unchanged by the branch (same sha in base and head), so a reference in an edited file is never reported; an entity moved to another file is still removed + added (over-reported in `brokenDependents` when unchanged code references it);
 a partial or shallow clone without the base objects makes `diff_vs_base` fail (it never fetches);
 in a monorepo, a `node_modules` symlink to a workspace package is read from disk, not from the base commit.
+
+`files.outsideGraph` counts the files with changes committed between the merge-base and `HEAD` that neither the base
+graph nor the current one holds (docs, config, other languages, skipped sources), comparing both trees with `ls-tree`
+without reading them: each added, removed or changed entry (content or mode) counts once, a symlink or a submodule
+pointer like any file, a rename as two. Uncommitted changes to such files are not counted. It covers the indexed
+directory only, and is left out, with a note, when a tree cannot be listed.
 
 ### Indexing rules
 

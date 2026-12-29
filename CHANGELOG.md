@@ -7,6 +7,10 @@
   closest first, capped at 200 instead of 60, and `impact`, `estimate_change` and `diff_vs_base` add `testsTotal` and
   `testsTruncated`. In `diff_vs_base` a cut also sets `truncated`.
 - `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
+- `impact` adds `possibleCallers.excluded`: targets for which calls by name were not inferred (`common-name` or
+  `many-candidates`), so no possible callers is not proof; existing indexes are rebuilt once.
+- `diff_vs_base` adds `files.outsideGraph`: files with committed changes that the graph does not cover (uncommitted
+  changes are not counted).
 - `estimate_change` says `no test found before the search limit`, and does not score it, when the search for tests was cut.
 - Python: `x.m()` and `self.a.m()` are `Call` links, no longer only `MayCall`, when the code states the class of the
   receiver (annotation, constructor, `with`), so `impact`, `tests_for` and `dependencies` follow them; existing indexes

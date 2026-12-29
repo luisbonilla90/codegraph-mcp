@@ -182,9 +182,11 @@ function enclosingClass(scope: PyScope): ClassInfo | undefined {
   return undefined;
 }
 
+const DUNDER = /^__.*__$/;
+
 /** Repo methods outside test files, by name. */
 function methodCandidates(all: FileFacts[]): MayCallCandidates {
-  const out = new MayCallCandidates(STANDARD_NAMES);
+  const out = new MayCallCandidates(STANDARD_NAMES, DUNDER);
   for (const f of all.filter((f) => !isTestPath(f.rel))) {
     for (const c of f.classes) for (const m of c.methods) out.add(m.name, m.id);
   }
@@ -192,11 +194,11 @@ function methodCandidates(all: FileFacts[]): MayCallCandidates {
 }
 
 /**
- * The method name an unresolved call may be linked by: none for `super().m()`, plain names, dunders,
+ * The method name an unresolved call may be linked by: none for `super().m()`, plain names,
  * a function missing from an indexed module (`mod.f()`) or a receiver that comes from a library.
  */
 function inferredName(r: Resolver, { scope, chain, viaSuper, attr, root }: CallFact): string | undefined {
-  if (viaSuper || !attr || /^__.*__$/.test(attr)) return undefined;
+  if (viaSuper || !attr) return undefined;
   if (chain && r.moduleOf(scope, chain.slice(0, -1))?.t === "mod") return undefined;
   return root && r.lookup(scope, root)?.t === "ext" ? undefined : attr;
 }

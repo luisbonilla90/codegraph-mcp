@@ -237,6 +237,41 @@ export function storeContract(b: Backend): void {
       await ensureFresh(config);
     });
 
+    test("methods excluded from inference: their mark, and impact on a method, class or file", async () => {
+      const many = Array.from({ length: 9 }, (_, i) => `export class M${i} { launch() {} }\n`).join("");
+      const files = {
+        "src/core/cache.ts": "export class Cache { get() { return 1; } put() { return 2; } }\n",
+        "src/core/many.ts": many,
+        "src/api/job.js": "export function job(x) { x.get(); x.launch(); }\n",
+      };
+      writeFiles(config.directory, files);
+      resetFreshness();
+      await ensureFresh(config);
+      const [get] = await g.entitiesNamed(repoId, "src/core/cache.ts", "Cache.get");
+      const [put] = await g.entitiesNamed(repoId, "src/core/cache.ts", "Cache.put");
+      const [cache] = await g.entitiesNamed(repoId, "src/core/cache.ts", "Cache");
+      assert.equal(get.inference, "common-name");
+      assert.equal(put.inference ?? null, null);
+      const excluded = { name: "Cache.get", file: "src/core/cache.ts", reason: "common-name" };
+      for (const ids of [[get.id], [cache.id], [get.id, cache.id]]) {
+        assert.deepEqual(await g.excludedFromInference(repoId, ids), [excluded]);
+      }
+      assert.deepEqual(await g.excludedFromInference(repoId, [put.id]), []);
+      assert.deepEqual(await g.excludedFromInference(repoId, []), []);
+      const call = async (path: string, name?: string) =>
+        JSON.parse((await callTool(config, "impact", { path, name })).content[0].text).possibleCallers;
+      const listed = { total: 1, truncated: false, items: [excluded] };
+      assert.deepEqual((await call("src/core/cache.ts", "Cache.get")).excluded, listed);
+      assert.deepEqual((await call("src/core/cache.ts", "Cache")).excluded, listed);
+      assert.deepEqual((await call("src/core/cache.ts")).excluded, listed);
+      assert.equal("excluded" in (await call("src/core/cache.ts", "Cache.put")), false);
+      const launch = (await call("src/core/many.ts", "M3.launch")).excluded;
+      assert.deepEqual(launch.items, [{ name: "M3.launch", file: "src/core/many.ts", reason: "many-candidates" }]);
+      for (const f of Object.keys(files)) rmSync(join(config.directory, f));
+      resetFreshness();
+      await ensureFresh(config);
+    });
+
     test("dependencies list callees, imported files and packages", async () => {
       const r = await dependencies(g, repoId, [{ path: "src/api/handler.ts", name: "handle" }], 3);
       const reached = r.byFile.flatMap((x) => x.entities.map((e) => `${x.file}:${e}`));

@@ -6,6 +6,7 @@ import {
   CODE_EDGES,
   type Direction,
   type EntityRow,
+  type ExcludedTarget,
   type GraphStore,
   type Neighbor,
   type PossibleCaller,
@@ -29,7 +30,7 @@ import { assertSafeReadQuery } from "./query-guard.ts";
 //
 // Schema (single node table: filter on kind, no per-kind labels):
 //   (:CodeNode {id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, fanIn,
-//               fanOut, exported, isTest, sha, external, commits, churn, authors, lastChange, extra})
+//               fanOut, exported, isTest, sha, external, commits, churn, authors, lastChange, inference, extra})
 //   (:CodeRepo {id, path, head, generator, loadedAt, stats})
 //   one REL table per type (CONTAINS also from CodeRepo); columns count, line, jsx, `new`,
 //   usage, dynamic, typeOnly, candidates, extra. `extra` holds any other scalar property as JSON.
@@ -60,6 +61,7 @@ const NODE_COLUMNS: [string, string, ColumnType][] = [
   ["churn", "churn", "INT64"],
   ["authors", "authors", "INT64"],
   ["lastChange", "lastChange", "INT64"],
+  ["inference", "inference", "STRING"],
 ];
 
 const REL_COLUMNS: [string, string, ColumnType][] = [
@@ -119,7 +121,7 @@ const castMap = (cols: [string, string, ColumnType][]) =>
 const ENTITY_FIELDS =
   "n.id AS id, n.kind AS kind, n.file AS file, coalesce(n.qname, n.name) AS qname, n.startLine AS startLine, " +
   "n.endLine AS endLine, n.loc AS loc, n.cc AS cc, n.exported AS exported, n.fanIn AS fanIn, n.fanOut AS fanOut, " +
-  "n.isTest AS isTest, coalesce(n.testEntry, n.isTest) AS testEntry, n.module AS module";
+  "n.isTest AS isTest, coalesce(n.testEntry, n.isTest) AS testEntry, n.module AS module, n.inference AS inference";
 
 /** Maps column names back to the shared EntityRow shape. */
 function entity(r: Row): EntityRow {
@@ -347,6 +349,19 @@ export class LadybugStore implements GraphStore {
       maxRows,
     );
     return rows as PossibleCaller[];
+  }
+
+  async excludedFromInference(repo: string, ids: string[]): Promise<ExcludedTarget[]> {
+    const fields = "n.file AS file, coalesce(n.qname, n.name) AS name, n.inference AS reason";
+    const rows = await this.read(
+      repo,
+      `MATCH (n:CodeNode) WHERE n.id IN $ids AND n.repo = $repo AND n.inference IS NOT NULL RETURN ${fields}
+       UNION
+       MATCH (c:CodeNode)-[:CONTAINS]->(n:CodeNode)
+       WHERE c.id IN $ids AND c.kind = 'Class' AND n.repo = $repo AND n.inference IS NOT NULL RETURN ${fields}`,
+      { ids },
+    );
+    return rows as ExcludedTarget[];
   }
 
   async importersOf(

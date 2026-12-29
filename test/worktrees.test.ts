@@ -625,7 +625,7 @@ describe("the codegraph: line", () => {
   });
 
   test("diff_vs_base with no changes says other branches were not compared", async (t) => {
-    const { call, root, paths } = await setup(t);
+    const { call, root, paths, git, commit } = await setup(t);
     const clean = await call("diff_vs_base");
     assert.match(clean.head?.notice ?? "", /other branches were not compared/i);
     assert.ok(!clean.body.includes("were not compared"));
@@ -634,6 +634,13 @@ describe("the codegraph: line", () => {
     assert.equal(branch.head?.notice, undefined);
     writeFiles(root, { "src/a.ts": fn("edited") });
     assert.doesNotMatch((await call("diff_vs_base")).head?.notice ?? "", /were not compared/);
+    // A committed change that only outsideGraph sees is still a change.
+    git("checkout", "-q", "--", "src/a.ts");
+    git("checkout", "-q", "-b", "docs");
+    writeFiles(root, { "README.md": "# docs\n" });
+    commit("docs");
+    resetFreshness();
+    assert.doesNotMatch((await call("diff_vs_base", { base: "main" })).head?.notice ?? "", /were not compared/);
   });
 
   test("no notice without other worktrees", async (t) => {
