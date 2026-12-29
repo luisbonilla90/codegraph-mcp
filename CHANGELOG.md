@@ -8,6 +8,9 @@
   `testsTruncated`. In `diff_vs_base` a cut also sets `truncated`.
 - `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
 - `estimate_change` says `no test found before the search limit`, and does not score it, when the search for tests was cut.
+- Python: `x.m()` and `self.a.m()` are `Call` links, no longer only `MayCall`, when the code states the class of the
+  receiver (annotation, constructor, `with`), so `impact`, `tests_for` and `dependencies` follow them; existing indexes
+  are rebuilt once.
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
   under `$CODEGRAPH_HOME/worktrees/`.
 - Answers sent to MCP clients start with a `codegraph: {...}` line naming the root, branch and commit examined; a client

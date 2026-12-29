@@ -19,7 +19,12 @@ Start here: [what it is and how it works](https://github.com/luisbonilla90/codeg
   (aliases, barrels, namespaces, `this`/`super`, CommonJS, JSX, tsconfig `paths`), so homonyms resolve correctly.
 - Python v1 (tree-sitter, `.py`): entities (Function/Class/Method), imports, calls, inheritance and overrides, test flags
   (`test_*.py`, `*_test.py` are test entries; `conftest.py` and helpers under `tests/` are test files, not entries).
-  Limits: no type inference (`x.m()` and `self.a.m()` only get `MayCall` links, by name); a parameter called as a function is unresolved;
+  `x.m()` and `self.a.m()` are `Call` links when the code states the class of `x` or `self.a`: an annotation (`Gate`,
+  `Gate | None`, `Optional[Gate]`, `"Gate"`), a constructor (`Gate()`, also `Gate().m()`), `with Gate() as x` when
+  `__enter__` returns `self`, or `self.a = parameter` with an annotated parameter.
+  Limits: no type inference (a name with two types, or bound in any other way, stays untyped: its calls only get
+  `MayCall` links, by name); return types, generics, protocols and `isinstance` are not read; assignments to an
+  attribute from outside its class are not seen; a parameter called as a function is unresolved;
   re-exports through `__init__.py` are not followed; calls in default arguments and class-base expressions are not
   collected; import roots are the repo and `src/` only (others, e.g. `src/python/`, become external); names from
   `__all__` and star imports are not bound; `.pyi` is skipped; dynamic calls (`getattr`, `eval`) are out.
