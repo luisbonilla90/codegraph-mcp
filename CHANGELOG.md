@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - **Breaking:** `tests_for` answers `{ tests, total, truncated }` instead of a list; read `.tests`.
 - Test lists are no longer cut silently: tests are searched over the whole call graph (not only up to `depth`), listed
@@ -8,9 +8,6 @@
   `testsTruncated`. In `diff_vs_base` a cut also sets `truncated`.
 - `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
 - `estimate_change` says `no test found before the search limit`, and does not score it, when the search for tests was cut.
-
-## 0.4.0
-
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
   under `$CODEGRAPH_HOME/worktrees/`.
 - Answers sent to MCP clients start with a `codegraph: {...}` line naming the root, branch and commit examined; a client
