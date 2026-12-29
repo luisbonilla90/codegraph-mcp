@@ -99,7 +99,8 @@ describe("diffVsBase", () => {
     });
     repo.commit("tests");
     const r = await diffVsBase(config, {}, deps);
-    assert.deepEqual(r.testsToRun, ["tests/a.test.ts", "tests/new.test.ts", "tests/old.test.ts"]);
+    // Changed tests first, then the ones reaching the change, closest first.
+    assert.deepEqual(r.testsToRun, ["tests/new.test.ts", "tests/old.test.ts", "tests/a.test.ts"]);
 
     // 52 changed files: z-named tests sort after the cap, yet are still included.
     repo.git("checkout", "-q", "-b", "wide2");
@@ -112,7 +113,8 @@ describe("diffVsBase", () => {
     assert.ok(w.notes.some((n) => n.startsWith("testsToRun is computed from the first 50 of ")));
     assert.ok(w.testsToRun?.includes("tests/zz.test.ts"));
     assert.ok(w.testsToRun?.includes("tests/new.test.ts"));
-    assert.deepEqual(w.testsToRun, [...(w.testsToRun ?? [])].sort());
+    assert.deepEqual(w.testsToRun, ["tests/new.test.ts", "tests/old.test.ts", "tests/zz.test.ts", "tests/a.test.ts"]);
+    assert.equal(w.testsTruncated, true, "targets were capped");
   });
 
   test("an entity edited in place is reported as modified", async (t) => {
@@ -185,6 +187,7 @@ describe("diffVsBase", () => {
     branchOff(repo);
     const r = await diffVsBase(config, {}, deps);
     assert.equal("testsToRun" in r, false);
+    assert.equal("testsTotal" in r || "testsTruncated" in r, false);
     assert.equal(r.notes[0], "Graph store disabled (CODEGRAPH_BACKEND=none): testsToRun is not available.");
     assert.match(r.notes[1], /^brokenDependents over-reports/);
     assert.deepEqual(r.files.added.items, ["src/c.ts"]);
@@ -231,6 +234,59 @@ describe("diffVsBase", () => {
     assert.equal(r.truncated, true);
     assert.ok(r.notes.some((n) => n.startsWith("Some lists are capped")));
     assert.ok(r.notes.some((n) => n.startsWith("testsToRun is computed from the first 50 of 52")));
+  });
+
+  const importing = (names: string[]) =>
+    Object.fromEntries(names.map((n) => [n, "import { a } from '../src/a';\nexport const x = a();\n"]));
+  const numbered = (n: number) => Array.from({ length: n }, (_, i) => `tests/n${String(i).padStart(3, "0")}.test.ts`);
+
+  /** `count` tests on main that import src/a.ts (plus tests/a.test.ts), then a branch editing src/a.ts. */
+  function manyTests(t: T, count: number) {
+    const s = setup(t);
+    writeFiles(s.repo.root, importing(numbered(count - 1)));
+    s.repo.commit("many tests");
+    s.repo.git("checkout", "-q", "-b", "edit");
+    writeFiles(s.repo.root, { "src/a.ts": "export function a() { return 9; }\n" });
+    s.repo.commit("edit");
+    return s;
+  }
+
+  test("75 tests reaching a change are all listed by the four tools", async (t) => {
+    const { config, deps } = manyTests(t, 75);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse((await callTool(config, name, args, deps)).content[0].text);
+    const d = await call("diff_vs_base", {});
+    assert.deepEqual([d.testsToRun.length, d.testsTotal, d.testsTruncated, d.truncated], [75, 75, false, false]);
+    const i = await call("impact", { path: "src/a.ts" });
+    assert.deepEqual([i.tests.length, i.testsTotal, i.testsTruncated], [75, 75, false]);
+    const e = await call("estimate_change", { targets: [{ path: "src/a.ts" }] });
+    assert.deepEqual([e.testsToRun.length, e.testsTotal, e.testsTruncated], [75, 75, false]);
+    const f = await call("tests_for", { path: "src/a.ts" });
+    assert.deepEqual([f.tests.length, f.total, f.truncated], [75, 75, false]);
+  });
+
+  test("201 tests: 200 are listed, with the total, the cut mark and the note", async (t) => {
+    const { config, deps, records } = manyTests(t, 201);
+    const r = await diffVsBase(config, {}, deps);
+    assert.deepEqual([r.testsToRun?.length, r.testsTotal, r.testsTruncated, r.truncated], [200, 201, true, true]);
+    assert.ok(r.notes.some((n) => n.startsWith("Some lists are capped")));
+    assert.equal(records.find((x) => x.event === "diff")?.fields.truncated, true);
+  });
+
+  test("changed tests are always in testsToRun, even past the cap", async (t) => {
+    const { repo, config, deps } = manyTests(t, 200);
+    // Sorts after every other test, and only imports nothing that changed.
+    writeFiles(repo.root, { "tests/zz.test.ts": "export const z = 1;\n" });
+    const one = await diffVsBase(config, {}, deps);
+    assert.equal(one.testsToRun?.[0], "tests/zz.test.ts", "changed tests come first");
+    assert.deepEqual([one.testsToRun?.length, one.testsTotal, one.testsTruncated], [200, 201, true]);
+    const changed = numbered(201).map((n) => n.replace("/n", "/y"));
+    writeFiles(repo.root, importing(changed));
+    resetFreshness();
+    const all = await diffVsBase(config, {}, deps);
+    assert.deepEqual(all.testsToRun, [...changed, "tests/zz.test.ts"]);
+    assert.equal(all.testsTruncated, true);
+    assert.equal(all.truncated, true);
   });
 
   test("testsToRun does not depend on maxItems", async (t) => {

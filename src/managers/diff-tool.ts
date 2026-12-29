@@ -1,7 +1,7 @@
 import { indexPathFor, loadGraph } from "../access/index-access.ts";
 import { resolveBase } from "../access/repository/base.ts";
 import { workTreeDirty } from "../access/repository/repository-access.ts";
-import { impact } from "../engines/analysis/queries.ts";
+import { TEST_CAP, impact } from "../engines/analysis/queries.ts";
 import { type GraphDiff, diffGraphs } from "../engines/diff.ts";
 import { byCodeUnit } from "../utilities/compare.ts";
 import type { Config } from "../utilities/config.ts";
@@ -12,8 +12,6 @@ import { type ServerDeps, ensureFresh, syncDeps } from "./sync.ts";
 // diff_vs_base: compares the work tree's graph with the graph of the merge-base commit (built
 // from git objects only) and reports what the change touches. No source code is ever returned.
 
-// Code-unit order; callers compare distinct strings only.
-const cmp = (a: string, b: string): number => (a < b ? -1 : 1);
 const MAX_TEST_TARGETS = 50;
 
 export type DiffVsBaseResult = {
@@ -24,6 +22,8 @@ export type DiffVsBaseResult = {
   edges: GraphDiff["edges"];
   brokenDependents: GraphDiff["brokenDependents"];
   testsToRun?: string[];
+  testsTotal?: number;
+  testsTruncated?: boolean;
   totals: GraphDiff["totals"];
   truncated: boolean;
   notes: string[];
@@ -48,12 +48,10 @@ export async function diffVsBase(
       `HEAD is the merge-base with '${base.ref}' (you are on the base branch or it has not diverged): the diff shows only uncommitted work.`,
     );
   }
-  let testsToRun: string[] | undefined;
-  let testsCapped = false;
+  let tests: { testsToRun: string[]; testsTotal: number; testsTruncated: boolean } | undefined;
   if (config.store) {
     const changed = [...diff.changedFiles.added, ...diff.changedFiles.modified].sort(byCodeUnit);
     const targetsCapped = changed.length > MAX_TEST_TARGETS;
-    testsCapped = targetsCapped;
     if (targetsCapped) {
       notes.push(
         `testsToRun is computed from the first ${MAX_TEST_TARGETS} of ${changed.length} added or modified files (sorted by path), so it may miss tests (added or modified test files are always included).`,
@@ -66,13 +64,18 @@ export async function diffVsBase(
       if (n.type === "File" && (n.data?.testEntry ?? n.data?.isTest) === true) testFiles.add(n.name as string);
     const changedTests = changed.filter((p) => testFiles.has(p));
     const targets = changed.slice(0, MAX_TEST_TARGETS).map((path) => ({ path }));
-    if (targets.length > 0) {
-      const r = await impact(await deps.store(config.store), config.repoId, targets, 4);
-      testsToRun = [...new Set([...changedTests, ...r.tests])].sort(cmp);
-      testsCapped = testsCapped || r.summary.truncated;
-    } else {
-      testsToRun = [];
-    }
+    // Uncapped here: the cap applies after adding the changed tests, so the total stays exact.
+    const reaching =
+      targets.length > 0
+        ? await impact(await deps.store(config.store), config.repoId, targets, undefined, Number.POSITIVE_INFINITY)
+        : undefined;
+    const all = [...new Set([...changedTests, ...(reaching?.tests ?? [])])];
+    const testsToRun = all.slice(0, Math.max(TEST_CAP, changedTests.length));
+    tests = {
+      testsToRun,
+      testsTotal: all.length,
+      testsTruncated: targetsCapped || Boolean(reaching?.testsTruncated) || all.length > testsToRun.length,
+    };
     notes.push("testsToRun lists whole test files reaching the changed files; it over-reports.");
   } else {
     notes.push("Graph store disabled (CODEGRAPH_BACKEND=none): testsToRun is not available.");
@@ -82,8 +85,11 @@ export async function diffVsBase(
       "brokenDependents over-reports: an entity moved to another file still counts as removed; only dependents in files unchanged by the branch are listed.",
     );
   }
-  if (diff.truncated || testsCapped) {
-    notes.push("Some lists are capped (see total/truncated); raise maxItems for more.");
+  const truncated = diff.truncated || Boolean(tests?.testsTruncated);
+  if (truncated) {
+    notes.push(
+      "Some lists are capped (see total/truncated, testsTotal/testsTruncated); raise maxItems for more (it does not change testsToRun).",
+    );
   }
 
   logEvent(deps.logger, "info", "diff", {
@@ -91,7 +97,7 @@ export async function diffVsBase(
     baseMs: built.ms,
     dirty,
     onBase: base.sha === base.head,
-    truncated: diff.truncated || testsCapped,
+    truncated,
     ms: Date.now() - t0,
   });
   return {
@@ -101,9 +107,9 @@ export async function diffVsBase(
     entities: diff.entities,
     edges: diff.edges,
     brokenDependents: diff.brokenDependents,
-    ...(testsToRun ? { testsToRun } : {}),
+    ...tests,
     totals: diff.totals,
-    truncated: diff.truncated || testsCapped,
+    truncated,
     notes,
   };
 }

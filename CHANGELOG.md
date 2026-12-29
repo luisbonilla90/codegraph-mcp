@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking:** `tests_for` answers `{ tests, total, truncated }` instead of a list; read `.tests`.
+- Test lists are no longer cut silently: tests are searched over the whole call graph (not only up to `depth`), listed
+  closest first, capped at 200 instead of 60, and `impact`, `estimate_change` and `diff_vs_base` add `testsTotal` and
+  `testsTruncated`. In `diff_vs_base` a cut also sets `truncated`.
+- `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
+- `estimate_change` says `no test found before the search limit`, and does not score it, when the search for tests was cut.
+
 ## 0.4.0
 
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
