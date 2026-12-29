@@ -2,6 +2,9 @@
 
 ## 0.4.0
 
+- Fix: moving a file no longer drops its git history. Renames are followed (`git log -M`), so commits made under earlier
+  names count for the current one; a move with no line changed counts neither as a commit nor for co-change. Paths with
+  spaces, tabs, newlines or non-ASCII characters now get their history too; stores are reloaded once.
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
   under `$CODEGRAPH_HOME/worktrees/`.
 - Answers sent to MCP clients start with a `codegraph: {...}` line naming the root, branch and commit examined; a client

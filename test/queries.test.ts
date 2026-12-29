@@ -372,6 +372,6 @@ describe("cypherRead and store identity", () => {
 
   test("storeKey identifies the target and the projection version", () => {
     assert.equal(storeKey(undefined), null);
-    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p3");
+    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p4");
   });
 });

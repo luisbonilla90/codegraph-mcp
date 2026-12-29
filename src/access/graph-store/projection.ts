@@ -6,7 +6,7 @@ import type { ProjectedNode, ProjectedRel, Projection, Row } from "../../contrac
 // store loads the same Projection, so what a query can see does not depend on the backend. Never carries source code: only scalars and homogeneous lists.
 
 /** Bump when the projected shape (properties, relationship types, semantics) changes: forces reloads. */
-export const PROJECTION_VERSION = 3;
+export const PROJECTION_VERSION = 4;
 
 export type ProjectionStats = { nodes: number; relationships: Record<string, number> };
 
