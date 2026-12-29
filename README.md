@@ -72,6 +72,10 @@ Graph tools (need a graph store; each first brings the graph up to date):
 | `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files, entities added, removed or changed in place (signature or body), new side-effect and introduced edges, broken dependents, tests to run |
 | `cypher_read`     | `query`, `params?`                                                                                                                                                       | read-only Cypher on LadybugDB (guarded, read-only connection, 10 s, 200 rows); `$repo` is bound                                                      |
 
+Without `name`, `estimate_change` measures a file by its entities: `maxCyclomatic` is the highest among them and
+`exportedTargets` counts the exported ones. Its score and `hiddenCoupling` use every dependent, importer and test found,
+not the capped lists.
+
 Test lists (`tests_for`, `impact.tests`, `estimate_change.testsToRun`, `diff_vs_base.testsToRun`) are searched over
 the whole call graph, not only up to `depth`, plus the files that import a target directly. They are ordered by
 distance, then path (a direct importer counts as 1; a test that replaces a helper adds its import hops to the helper's

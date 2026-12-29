@@ -6,6 +6,10 @@
 - Test lists are no longer cut silently: tests are searched over the whole call graph (not only up to `depth`), listed
   closest first, capped at 200 instead of 60, and `impact`, `estimate_change` and `diff_vs_base` add `testsTotal` and
   `testsTruncated`. In `diff_vs_base` a cut also sets `truncated`.
+- Fix: `estimate_change` on a whole file took no complexity or exports from it, so a file could score below one of its
+  own functions; `maxCyclomatic` and `exportedTargets` now come from the entities of the file.
+- Fix: `estimate_change` could report as `hiddenCoupling` a file linked in code that was past the cap of a list, or a test
+  found beyond `depth`; it now compares against every dependent, importer and test found, and counts every importer.
 - `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
 - `estimate_change` says `no test found before the search limit`, and does not score it, when the search for tests was cut.
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
