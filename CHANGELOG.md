@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fix: queries no longer answer from an outdated graph after a failed re-index or an edit: a freshness check is now
+  reused only after a success, for 250 ms (was 2 s) counted from when the files were read.
+
 ## 0.4.0
 
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
