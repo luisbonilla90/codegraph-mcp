@@ -183,7 +183,8 @@ root's, more only while that many calls are running.
 
 `--sync <directory>` re-indexes and reloads the graph store, then exits.
 `--index-only <directory> [<output.json>]` indexes without starting the server; without an output it
-writes to the index path the server reads (`scripts/index-repo` uses this).
+writes to the index path the server reads (`scripts/index-repo` uses this). It does not load the graph store, so the
+next query re-indexes; the same happens after a re-index that failed or was killed.
 
 ### Logs
 

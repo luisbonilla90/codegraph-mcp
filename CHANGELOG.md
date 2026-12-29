@@ -4,6 +4,8 @@
 
 - Fix: queries no longer answer from an outdated graph after a failed re-index or an edit: a freshness check is now
   reused only after a success, for 250 ms (was 2 s) counted from when the files were read.
+  A re-index that failed or was killed, and `--index-only`, are followed by a new re-index, also when the files are
+  back as they were; until then a failed one reports `commit` and `dirty` as null.
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
   under `$CODEGRAPH_HOME/worktrees/`.
 - Answers sent to MCP clients start with a `codegraph: {...}` line naming the root, branch and commit examined; a client

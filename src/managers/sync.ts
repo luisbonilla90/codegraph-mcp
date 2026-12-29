@@ -7,14 +7,16 @@ import {
   ensureLockDir,
   indexExists,
   indexPathFor,
+  markStateIncomplete,
   readState,
+  removeState,
   withIndexLock,
   writeState,
 } from "../access/index-access.ts";
 import { gitHead, readHistory } from "../access/repository/git.ts";
 import { workTreeDirty } from "../access/repository/repository-access.ts";
 import { walkSources } from "../access/repository/walk.ts";
-import type { IndexStats } from "../contracts/graph.ts";
+import type { BuiltinGraph, IndexStats } from "../contracts/graph.ts";
 import type { GraphStore } from "../contracts/store.ts";
 import { GENERATOR } from "../engines/indexing/ts-indexer.ts";
 import type { Config, StoreConfig } from "../utilities/config.ts";
@@ -125,6 +127,38 @@ export function resetFreshness(): void {
   lastCheck.clear();
 }
 
+type Rebuilt = { graph: BuiltinGraph; projection?: ProjectionStats };
+
+/** Writes the repo's index and, with a store configured, reloads it. */
+async function rebuild(config: Config, deps: SyncDeps, manifest: Record<string, [number, number]>): Promise<Rebuilt> {
+  const { logger } = deps;
+  const tBuild = deps.now();
+  const graph = await indexWorkTree(config, indexPathFor(config));
+  const { files, entities } = graph.stats;
+  logEvent(logger, "info", "index.build", {
+    files,
+    entities,
+    ms: deps.now() - tBuild,
+    rssMB: Math.round(process.memoryUsage().rss / 1048576),
+  });
+
+  let projection: ProjectionStats | undefined;
+  if (config.store) {
+    const history = await readHistory(config.directory, (p) => p in manifest);
+    const p = buildProjection(graph, config.repoId, history);
+    p.meta.path = config.directory; // identifies the checkout (two clones may share a repo id)
+    const tLoad = deps.now();
+    await (await deps.store(config.store)).replaceRepo(p);
+    projection = projectionStats(p);
+    logEvent(logger, "info", "store.reload", {
+      ms: deps.now() - tLoad,
+      nodes: projection.nodes,
+      rels: relCount(projection),
+    });
+  }
+  return { graph, projection };
+}
+
 /** `onRead` is called with the lock held, right before the files are read. */
 async function doSync(config: Config, force: boolean, deps: SyncDeps, onRead: () => void): Promise<SyncResult> {
   const t0 = deps.now();
@@ -144,7 +178,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps, onRead: ()
 
       let reason: string | undefined;
       if (force) reason = "forced";
-      else if (!prev || !hasIndex) reason = "no previous index";
+      else if (!prev || prev.incomplete || !hasIndex) reason = "no previous index";
       else if (prev.generator !== GENERATOR || prev.repoId !== config.repoId) reason = "indexer changed";
       else if (!sameManifest(prev.manifest, manifest)) reason = "files changed";
       else if (prev.head !== head) reason = "HEAD moved";
@@ -160,30 +194,17 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps, onRead: ()
         return { status: "fresh", ms };
       }
 
-      const tBuild = deps.now();
-      const graph = await indexWorkTree(config, indexPathFor(config));
-      const { files, entities } = graph.stats;
-      logEvent(logger, "info", "index.build", {
-        files,
-        entities,
-        ms: deps.now() - tBuild,
-        rssMB: Math.round(process.memoryUsage().rss / 1048576),
-      });
-
-      let projection: ProjectionStats | undefined;
-      if (config.store) {
-        const history = await readHistory(config.directory, (p) => p in manifest);
-        const p = buildProjection(graph, config.repoId, history);
-        p.meta.path = config.directory; // identifies the checkout (two clones may share a repo id)
-        const tLoad = deps.now();
-        await (await deps.store(config.store)).replaceRepo(p);
-        projection = projectionStats(p);
-        logEvent(logger, "info", "store.reload", {
-          ms: deps.now() - tLoad,
-          nodes: projection.nodes,
-          rels: relCount(projection),
-        });
+      // From here the files on disk can disagree with the state until it is written again, also if the process dies.
+      markStateIncomplete(config);
+      let built: Rebuilt;
+      try {
+        built = await rebuild(config, deps, manifest);
+      } catch (error) {
+        removeState(config); // failed, not in progress: there is nothing left to describe
+        throw error;
       }
+      const { graph, projection } = built;
+      const { files, entities } = graph.stats;
       const state: IndexState = {
         version: STATE_VERSION,
         generator: GENERATOR,

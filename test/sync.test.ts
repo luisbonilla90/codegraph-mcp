@@ -1,13 +1,16 @@
 // Sync lock: serialization, stale locks, timeouts.
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { closeStores } from "../src/access/graph-store/stores.ts";
 import { indexPathFor, repoHash, statePathFor } from "../src/access/index-access.ts";
+import { callTool } from "../src/clients/server.ts";
 import type { GraphStore, Projection } from "../src/contracts/store.ts";
 import { GENERATOR } from "../src/engines/indexing/ts-indexer.ts";
+import { runIndexer } from "../src/managers/indexer.ts";
+import { describeRoot, selectRoot } from "../src/managers/roots.ts";
 import {
   CHECK_INTERVAL_MS,
   type SyncDeps,
@@ -144,7 +147,7 @@ function freshnessSetup(t: Parameters<typeof tempDir>[0]) {
   const sync = (options: { force?: boolean; recheck?: boolean } = {}) => ensureFresh(config, options, deps);
   const edit = () => writeFiles(repo.root, { "late.ts": "export const late = 1;\n" });
   resetFreshness();
-  return { repo, config, state, sync, edit };
+  return { repo, config, state, deps, sync, edit };
 }
 
 /** A promise and the function that resolves it. */
@@ -182,7 +185,7 @@ describe("ensureFresh after a failure", () => {
     await assert.rejects(sync(), { message: "store down" });
     state.onLoad = async () => {};
     const r = await sync();
-    assert.deepEqual([r.status, r.reason], ["reindexed", "files changed"]);
+    assert.deepEqual([r.status, r.reason], ["reindexed", "no previous index"]);
     assert.ok(state.loads.at(-1)?.includes("late.ts"));
   });
 
@@ -303,5 +306,94 @@ describe("ensureFresh with overlapping syncs", () => {
     first.release.open();
     await assert.rejects(running, { message: "store down" });
     assert.equal((await late).status, "reindexed");
+  });
+});
+
+/** Writes a.ts with a fixed mtime; `edit` then `revert` leaves its size and mtime exactly as before. */
+function revertible(root: string) {
+  const write = (content: string) => {
+    writeFiles(root, { "a.ts": content });
+    utimesSync(join(root, "a.ts"), new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+  };
+  const original = "export const a = 1;\n";
+  write(original);
+  return { edit: () => write("export function late() {}\n"), revert: () => write(original) };
+}
+
+/** Names of the entities of a.ts according to the list_file_entities tool. */
+async function listed(config: Parameters<typeof callTool>[0], deps: SyncDeps): Promise<string[]> {
+  const r = await callTool(
+    config,
+    "list_file_entities",
+    { path: "a.ts" },
+    { store: deps.store, logger: deps.logger, sync: deps },
+  );
+  assert.notEqual(r.isError, true, r.content[0].text);
+  return (JSON.parse(r.content[0].text) as { name: string }[]).map((e) => e.name);
+}
+
+describe("an index written but not completed", () => {
+  test("is rebuilt after a failed store load, even when the edit is then reverted", async (t) => {
+    const { repo, config, state, deps, sync } = freshnessSetup(t);
+    const file = revertible(repo.root);
+    await sync();
+    file.edit();
+    state.clock += CHECK_INTERVAL_MS;
+    state.onLoad = async () => {
+      throw new Error("store down");
+    };
+    await assert.rejects(sync(), { message: "store down" });
+    state.onLoad = async () => {};
+    file.revert();
+    assert.ok(!(await listed(config, deps)).includes("late"));
+    assert.equal(state.loads.length, 3, "the store is loaded again");
+  });
+
+  test("is rebuilt after --index-only, even when the edit is then reverted", async (t) => {
+    const { repo, config, state, deps, sync } = freshnessSetup(t);
+    const file = revertible(repo.root);
+    await sync();
+    file.edit();
+    await runIndexer(config);
+    file.revert();
+    state.clock += CHECK_INTERVAL_MS;
+    assert.ok(!(await listed(config, deps)).includes("late"));
+    assert.equal((await sync({ recheck: true })).status, "fresh");
+  });
+
+  test("--index-only to another file leaves the repo's index trusted", async (t) => {
+    const { config, sync } = freshnessSetup(t);
+    await sync();
+    await runIndexer(config, join(tempDir(t), "other.json"));
+    assert.equal((await sync({ recheck: true })).status, "fresh");
+  });
+
+  test("is marked while it is built, so a killed process is noticed; after a failure no commit is reported", async (t) => {
+    const { repo, config, state, sync, edit } = freshnessSetup(t);
+    const commit = repo.git("rev-parse", "HEAD").trim();
+    const facts = async () => {
+      const { commit, dirty } = await describeRoot(config, await selectRoot(config, undefined));
+      return [commit, dirty];
+    };
+    await sync();
+    edit();
+    state.clock += CHECK_INTERVAL_MS;
+    state.onLoad = async () => {
+      assert.equal((readJson(statePathFor(config)) as { incomplete?: boolean }).incomplete, true);
+      // Another reader during the re-index still sees what the last complete one recorded.
+      assert.deepEqual(await facts(), [commit, false]);
+      throw new Error("store down");
+    };
+    await assert.rejects(sync(), { message: "store down" });
+    assert.deepEqual(await facts(), [null, null]);
+  });
+
+  test("a mark left by a killed process means no previous index", async (t) => {
+    const { config, sync } = freshnessSetup(t);
+    await sync();
+    const state = readJson(statePathFor(config)) as Record<string, unknown>;
+    writeFileSync(statePathFor(config), JSON.stringify({ ...state, incomplete: true }));
+    assert.equal((await sync({ recheck: true })).reason, "no previous index");
+    assert.ok(!("incomplete" in (readJson(statePathFor(config)) as object)));
   });
 });
