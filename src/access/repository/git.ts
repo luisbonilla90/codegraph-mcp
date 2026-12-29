@@ -1,5 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { CoChange, FileHistory, GitHistory } from "../../contracts/repository.ts";
 import { byCodeUnit } from "../../utilities/compare.ts";
 
@@ -270,23 +272,87 @@ export function parseLog(output: string, keep: (path: string) => boolean): Omit<
   return { files: out, coChanges };
 }
 
-/** History for the files under `directory` (paths relative to it). Undefined outside git. */
-export async function readHistory(directory: string, keep: (path: string) => boolean): Promise<GitHistory | undefined> {
-  const head = await gitHead(directory);
-  if (!head) return undefined;
-  const log = await runGit(directory, [
-    "log",
-    `--since=${HISTORY_DAYS}.days`,
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-merges",
-    "--no-show-signature",
-    "-M",
-    "--relative",
-    "--numstat",
-    "-z",
-    "--format=@@%H\t%ct\t%ae",
-  ]);
+/** How many `git log` outputs are kept, least recently used dropped first. */
+export const HISTORY_CACHE_ENTRIES = 3;
+const DAY_MS = 86_400_000;
+
+/**
+ * Files of the git directory that can change what `git log` prints for the same HEAD: the shallow
+ * boundary and grafts change the commits walked; attributes and config change how they are diffed.
+ */
+const LOG_INPUTS = ["shallow", "info/grafts", "info/attributes", "config", "config.worktree"];
+
+/**
+ * `git log` outputs of this process, oldest use first. They hold author emails: they stay in memory
+ * and never leave this module. A pending read is shared; a failed one is dropped.
+ */
+const logCache = new Map<string, Promise<string | undefined>>();
+
+function fingerprint(gitDir: string): string {
+  const hash = createHash("sha256");
+  for (const name of LOG_INPUTS) {
+    let content: Buffer | undefined;
+    try {
+      content = readFileSync(join(gitDir, name));
+    } catch {
+      content = undefined; // absent (the usual case) or unreadable
+    }
+    hash.update(`${content?.length ?? -1}\0`).update(content ?? "");
+  }
+  return hash.digest("hex");
+}
+
+/** The log from `head` back to `since`, run once per `key` while it stays among the latest used. */
+function cachedLog(key: string, directory: string, head: string, since: string): Promise<string | undefined> {
+  let log = logCache.get(key);
+  logCache.delete(key); // re-inserted below, as the latest used
+  if (!log) {
+    log = runGit(directory, [
+      "log",
+      `--since=${since}`,
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-merges",
+      "--no-show-signature",
+      "-M",
+      "--relative",
+      "--numstat",
+      "-z",
+      "--format=@@%H\t%ct\t%ae",
+      head,
+      "--",
+    ]);
+    const started = log;
+    void started.then((output) => {
+      if (output === undefined && logCache.get(key) === started) logCache.delete(key);
+    });
+  }
+  logCache.set(key, log);
+  if (logCache.size > HISTORY_CACHE_ENTRIES) logCache.delete(logCache.keys().next().value as string);
+  return log;
+}
+
+/**
+ * History for the files under `directory` (paths relative to it). Undefined outside git.
+ *
+ * The window starts HISTORY_DAYS before the current UTC day, so the log depends on the day and not
+ * on the hour, and `git log` is not run again while the directory, HEAD, the day and LOG_INPUTS
+ * stay the same. `.gitattributes` files of the work tree are not watched: a change to how they mark
+ * a file (binary, say) shows up with the next commit, day or process.
+ */
+export async function readHistory(
+  directory: string,
+  keep: (path: string) => boolean,
+  now: number = Date.now(),
+): Promise<GitHistory | undefined> {
+  const found = await runGit(directory, ["rev-parse", "HEAD", "--git-common-dir"]);
+  if (found === undefined) return undefined;
+  const newline = found.indexOf("\n");
+  const head = found.slice(0, newline);
+  const gitDir = resolve(directory, found.slice(newline + 1, -1));
+  const since = new Date((Math.floor(now / DAY_MS) - HISTORY_DAYS) * DAY_MS).toISOString();
+  const key = [directory, head, since, fingerprint(gitDir)].join("\0");
+  const log = await cachedLog(key, directory, head, since);
   if (log === undefined) return { head, files: new Map(), coChanges: [] };
   return { head, ...parseLog(log, keep) };
 }
