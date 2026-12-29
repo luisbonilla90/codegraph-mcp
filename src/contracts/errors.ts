@@ -9,6 +9,7 @@ export const ERROR_CODES = [
   "invalid-ref",
   "missing-ref",
   "no-merge-base",
+  "git-failed",
   "invalid-worktree",
   "worktree-removed",
   "worktree-changed",
@@ -38,7 +39,7 @@ export function withCode<E>(code: ErrorCode, error: E): E {
 }
 
 export class BaseError extends Error {
-  readonly code: "not-a-repo" | "invalid-ref" | "missing-ref" | "no-merge-base";
+  readonly code: "not-a-repo" | "invalid-ref" | "missing-ref" | "no-merge-base" | "git-failed";
   constructor(code: BaseError["code"], message: string) {
     super(message);
     this.name = "BaseError";

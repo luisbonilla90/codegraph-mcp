@@ -1,6 +1,8 @@
 // Base resolution: ref precedence, validation, merge-base and failure modes.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { resolveBase } from "../src/access/repository/base.ts";
 import { BaseError } from "../src/contracts/errors.ts";
@@ -178,6 +180,48 @@ describe("resolveBase", () => {
       e.message,
       "HEAD shares no history with any base tried: 'main', 'develop'; pass base or set CODEGRAPH_BASE_BRANCH",
     );
+  });
+
+  const failed = failure;
+
+  /** A git that, for merge-base only, runs `failure` instead. */
+  function breakMergeBase(t: Parameters<typeof gitRepo>[0], failure: string) {
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf-8" }).trim();
+    const shim = gitShim(t);
+    writeFileSync(
+      join(shim.pathDir, "git"),
+      `#!/bin/sh\necho "$@" >> '${shim.pathDir}/args'\nfor a in "$@"; do if [ "$a" = merge-base ]; then ${failure}; fi; done\nexec '${real}' "$@"\n`,
+    );
+    return () =>
+      readFileSync(join(shim.pathDir, "args"), "utf-8")
+        .split("\n")
+        .filter((line) => line.includes("merge-base")).length;
+  }
+
+  for (const [how, failure] of [
+    ["exits 128", "exit 128"],
+    ["is killed", "kill -9 $$"],
+    ["exits 1 after printing", "echo oops; exit 1"],
+  ]) {
+    test(`a merge-base that ${how} is an error, not an unrelated history: nothing is skipped`, async (t) => {
+      const { r } = unrelatedOriginHead(t);
+      const mergeBases = breakMergeBase(t, failure);
+      for (const o of [{}, { base: "master" }, { envBase: "master" }]) {
+        const e = await failed(resolveBase(r.root, o));
+        assert.equal(e.code, "git-failed");
+        const ref = "base" in o || "envBase" in o ? "master" : "origin/main";
+        assert.equal(e.message, `git failed while looking for the merge-base of HEAD and '${ref}'; retry`);
+      }
+      assert.equal(mergeBases(), 3, "one per call: no further candidate is tried");
+    });
+  }
+
+  test("an empty base falls back to CODEGRAPH_BASE_BRANCH", async (t) => {
+    const r = gitRepo(t, { "a.ts": "1\n" });
+    r.git("branch", "env-branch");
+    const got = await resolveBase(r.root, { base: "", envBase: "env-branch" });
+    assert.deepEqual([got.ref, got.source], ["env-branch", "env"]);
+    assert.equal((await resolveBase(r.root, { base: "", envBase: "" })).source, "default");
   });
 
   test("a shallow clone tries no other candidate", async (t) => {

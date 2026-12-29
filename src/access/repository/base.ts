@@ -1,5 +1,5 @@
 import { BaseError } from "../../contracts/errors.ts";
-import { runGit } from "./git.ts";
+import { gitMergeBase, runGit } from "./git.ts";
 
 // Base-branch resolution for diff_vs_base: which commit is the work compared against. Only
 // rev-parse and merge-base run (read-only plumbing, no work-tree access).
@@ -80,7 +80,7 @@ export async function resolveBase(directory: string, o: { base?: string; envBase
   const head = (await runGit(directory, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim();
   if (!head) throw new BaseError("not-a-repo", `${directory} is not a git work tree with at least one commit`);
 
-  const explicit = o.base ?? o.envBase;
+  const explicit = o.base || o.envBase;
   const candidates = explicit
     ? [await explicitCandidate(directory, explicit, o.base ? "arg" : "env")]
     : automaticCandidates(directory);
@@ -88,7 +88,13 @@ export async function resolveBase(directory: string, o: { base?: string; envBase
   const unrelated = new Set<string>();
   for await (const candidate of candidates) {
     if (!unrelated.has(candidate.refSha)) {
-      const sha = (await runGit(directory, ["merge-base", head, candidate.refSha]))?.trim();
+      const sha = await gitMergeBase(directory, head, candidate.refSha);
+      if (sha === undefined) {
+        throw new BaseError(
+          "git-failed",
+          `git failed while looking for the merge-base of HEAD and '${candidate.ref}'; retry`,
+        );
+      }
       if (sha) return { ...candidate, sha, head, ...(skipped.length > 0 ? { skipped } : {}) };
       unrelated.add(candidate.refSha);
       if (skipped.length === 0 && (await isShallow(directory))) throw noCommonHistory([candidate.ref], true);

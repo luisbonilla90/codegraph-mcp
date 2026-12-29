@@ -200,7 +200,7 @@ and deletes files dated more than 14 days before today (so the last 15 calendar 
 or query text: `cypher_read` records only the query hash and length (and the error class and code on failure).
 
 Every `error` and `guard.reject` event of a tool carries a `code` from a fixed list: `file-not-found`, `not-indexed`,
-`entity-not-found`, `not-a-repo`, `invalid-ref`, `missing-ref`, `no-merge-base`, `invalid-worktree`,
+`entity-not-found`, `not-a-repo`, `invalid-ref`, `missing-ref`, `no-merge-base`, `git-failed`, `invalid-worktree`,
 `worktree-removed`, `worktree-changed`, `invalid-args`, `no-store`, `index-missing`, `index-malformed`,
 `not-a-directory`, and `internal` for anything else. A query that fails in `cypher_read` is `guard` (refused),
 `parse` (not prepared: syntax, unknown names), `timeout` or `engine` (failed while running).
@@ -218,7 +218,8 @@ disappears during the call gives `the worktree changed while being examined; ret
 Compares the working tree with the merge-base of `HEAD` and the base ref (`base` argument, `CODEGRAPH_BASE_BRANCH`,
 `origin/HEAD` or a default branch name). A base picked automatically that shares no history with `HEAD` is skipped for
 the next candidate: the answer lists the ones left out in `base.skipped` and a note names them and the one used. A ref
-given by `base` or `CODEGRAPH_BASE_BRANCH` is never replaced, and in a shallow clone no other is tried.
+given by `base` or `CODEGRAPH_BASE_BRANCH` is never replaced, and in a shallow clone no other is tried. Only git saying
+there is no common ancestor skips a candidate: any other `merge-base` failure is an error.
 
 The base index is built in-process from git objects (`ls-tree` + `cat-file`):
 no checkout, no worktree, no filters, no hooks, no fetch (a missing ref is an error; fetch it yourself). It is
