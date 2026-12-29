@@ -152,6 +152,11 @@ describe("git history parsing", () => {
     assert.deepEqual(commitsOf(log), { "b.ts": 2 });
   });
 
+  test("the same rename seen twice (cherry-picked, parallel branches) keeps the older history", () => {
+    const log = zLog("@@h3", [1, 0, "a.ts", "b.ts"], "@@h2", [1, 0, "a.ts", "b.ts"], "@@h1", "1\t0\ta.ts");
+    assert.deepEqual(commitsOf(log), { "b.ts": 3 });
+  });
+
   test("a swap in one commit resolves from the state before it", () => {
     const log = zLog(
       "@@h2",
@@ -261,6 +266,20 @@ describe("git history from a real repository", () => {
     writeFiles(repo.root, { "a.ts": "unrelated\n" });
     repo.commit("a again");
     assert.deepEqual(await commitCounts(repo.root), { "a.ts": 1, "c.ts": 3 });
+  });
+
+  test("renames: the same move committed on two merged branches keeps the history", async (t) => {
+    const repo = gitRepo(t, { "a.ts": lines(10) });
+    writeFiles(repo.root, { "a.ts": lines(11) });
+    repo.commit("edit");
+    repo.git("checkout", "-q", "-b", "side");
+    repo.git("mv", "a.ts", "b.ts");
+    repo.commit("move on side");
+    repo.git("checkout", "-q", "main");
+    repo.git("mv", "a.ts", "b.ts");
+    repo.commit("move on main");
+    repo.git("merge", "-q", "--no-ff", "-m", "merge", "side");
+    assert.deepEqual(await commitCounts(repo.root), { "b.ts": 2 });
   });
 
   test("renames: odd paths are read whole", async (t) => {

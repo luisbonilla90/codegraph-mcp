@@ -176,15 +176,22 @@ function renameTracker() {
     const name = names.get(path);
     return name === undefined ? path : name;
   };
+  /**
+   * Current name of the file a record is about. With no live target, an old name that already leads
+   * to a file keeps doing so: the same rename seen twice (cherry-picked, parallel branches) must
+   * not drop the history before it.
+   */
+  const fileOf = (r: Numstat): string | null =>
+    current(r.path) ?? (r.from === undefined ? null : (names.get(r.from) ?? null));
   /** Moves to the commits before one that made these renames. */
   const rewind = (renames: Numstat[]) => {
     // All targets are resolved from the state before the commit is undone, so swaps work.
-    const olds = renames.map((r) => [r.from as string, current(r.path)] as const);
+    const olds = renames.map((r) => [r.from as string, fileOf(r)] as const);
     // Whatever older commits call by a new name is an earlier file, unless renamed from it below.
     for (const r of renames) names.set(r.path, null);
     for (const [from, name] of olds) names.set(from, name);
   };
-  return { current, rewind };
+  return { fileOf, rewind };
 }
 
 /**
@@ -230,7 +237,7 @@ export function parseLog(output: string, keep: (path: string) => boolean): Omit<
       continue;
     }
     if (record.from !== undefined) renames.push(record);
-    const path = tracker.current(record.path);
+    const path = tracker.fileOf(record);
     if (path === null || !keep(path)) continue;
     touched.add(path);
     if (record.from !== undefined && record.added === "0" && record.deleted === "0") continue;

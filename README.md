@@ -25,7 +25,7 @@ Start here: [what it is and how it works](https://github.com/luisbonilla90/codeg
   `__all__` and star imports are not bound; `.pyi` is skipped; dynamic calls (`getattr`, `eval`) are out.
 - Per entity: stable id, range, LOC, cyclomatic complexity, exported flag, fan-in/out. Per file: git churn,
   commits, authors (count only), last change, co-change coupling. No source code is stored anywhere.
-- History covers 180 days and follows renames ([what it misses](docs/claude-code.md)).
+- History covers 180 days and follows renames ([what it misses](https://github.com/luisbonilla90/codegraph-mcp/blob/main/docs/claude-code.md)).
 - Graph store behind one port (`src/contracts/store.ts`), implemented by LadybugDB (`src/access/graph-store/ladybug.ts`); domain queries
   never see the dialect and a contract test suite pins the port for any future adapter. Reloaded per repo when the
   working tree changes (stat + HEAD check before each query, lock file across processes). The JSON index stays
@@ -250,7 +250,7 @@ Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself s
 | `test/queries.test.ts`      | unit                     | domain queries on an in-memory reader: every estimate_change branch, caps                                                                    |
 | `test/query-guard.test.ts`  | unit                     | cypher_read guard: allowed queries and pinned bypass attempts                                                                                |
 | `test/store-contract.ts`    | contract                 | one end-to-end suite (sync, all graph tools, read-only, guard) run against every backend                                                     |
-| `test/git.test.ts`          | unit + integration (git) | history parsing (churn, authors, co-change, renames), tree listing, blob reads, minimal git env, real repositories, broken logs                       |
+| `test/git.test.ts`          | unit + integration (git) | history parsing (churn, authors, co-change, renames), tree listing, blob reads, minimal git env, real repositories, broken logs              |
 | `test/sync.test.ts`         | integration (fs)         | sync lock: serialization, stale locks, timeouts, freshness, logged sync events                                                               |
 | `test/logger.test.ts`       | unit + integration (fs)  | log levels, JSON Lines format, permissions, size roll, retention, reserved fields                                                            |
 | `test/logging.test.ts`      | MCP, in-process          | events emitted by server, sync and stores with a recording logger; no source, contents or query text                                         |
