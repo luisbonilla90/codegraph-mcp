@@ -2,11 +2,12 @@ import type { Node } from "web-tree-sitter";
 import type { EntityKind } from "../../../contracts/graph.ts";
 import { type GraphBuilder, MayCallCandidates, isTestPath } from "../index-common.ts";
 import { STANDARD_NAMES } from "./standard-names.ts";
+import { type Receiver, type Source, TypeResolver, chainOf, receiverOf } from "./types.ts";
 
 // Python call and heritage facts. Collected per file while the tree is alive (raw: names and
 // receiver chains, never source text), resolved across files once every file is discovered.
-// No types, no inference: a name resolves through scopes, imports and class bases, or it does not.
-// An `x.name()` that does not is linked to the repo methods called `name` as MayCall.
+// A name resolves through scopes, imports and class bases; a receiver also through the types the code
+// states (types.ts). There is no inference. An `x.name()` that does not resolve is linked to the repo methods called `name` as MayCall.
 
 export type Binding =
   | { t: "ent"; id: string; kind: EntityKind }
@@ -22,6 +23,16 @@ export type ClassInfo = {
   bases: string[][];
   members: Map<string, { id: string; kind: EntityKind }>;
   methods: { name: string; id: string }[];
+  /** The class body; its `vars` are the class-level attributes. */
+  scope: PyScope;
+  /** Sources of `self.x` / `cls.x`, from every method. */
+  attrs: Map<string, Source[]>;
+  properties: Set<string>;
+  /** `__enter__` defs that return `self`. */
+  entersSelf: Set<string>;
+  test: boolean;
+  /** The file has syntax errors, so bindings may be missing. */
+  broken: boolean;
 };
 
 export type PyScope = {
@@ -30,7 +41,11 @@ export type PyScope = {
   qname: string;
   parent?: PyScope;
   table: Map<string, Binding>;
+  /** What each variable and parameter is bound to. */
+  vars: Map<string, Source[]>;
   cls?: ClassInfo;
+  /** Name of the first parameter of a method that is not static. */
+  selfName?: string;
 };
 
 export type CallFact = {
@@ -41,18 +56,10 @@ export type CallFact = {
   /** Called attribute (`m` in `<any expression>.m()`), and the name its receiver starts with, if any. */
   attr?: string;
   root?: string;
+  /** The receiver, when it is one a type can be stated for. */
+  receiver?: Receiver;
 };
-export type FileFacts = { rel: string; module: PyScope; classes: ClassInfo[]; calls: CallFact[] };
-
-/** `a`, `a.b.c` as segments; undefined for anything that is not a plain dotted name. */
-export function chainOf(n: Node | null): string[] | undefined {
-  if (!n) return undefined;
-  if (n.type === "identifier") return [n.text];
-  if (n.type !== "attribute") return undefined;
-  const obj = chainOf(n.childForFieldName("object"));
-  const attr = n.childForFieldName("attribute")?.text;
-  return obj && attr ? [...obj, attr] : undefined;
-}
+export type FileFacts = { rel: string; broken: boolean; module: PyScope; classes: ClassInfo[]; calls: CallFact[] };
 
 /** `a` in `a.b().c[0]`; undefined when the expression does not start with a name. */
 function rootOf(n: Node | null): string | undefined {
@@ -72,7 +79,7 @@ export function callFact(call: Node, scope: PyScope): CallFact {
   const isSuper = obj?.type === "call" && obj.childForFieldName("function")?.text === "super";
   if (isSuper) return { scope, line, chain: [fn?.childForFieldName("attribute")?.text ?? ""], viaSuper: true };
   const attr = obj ? fn?.childForFieldName("attribute")?.text : undefined;
-  return { scope, line, chain: chainOf(fn), viaSuper: false, attr, root: rootOf(obj) };
+  return { scope, line, chain: chainOf(fn), viaSuper: false, attr, root: rootOf(obj), receiver: receiverOf(obj) };
 }
 
 /** Names of the parameters of a def; they shadow module names but resolve to nothing. */
@@ -96,7 +103,7 @@ type Facts = Map<string, FileFacts>;
 
 class Resolver {
   private readonly byRel: Facts;
-  private readonly classById = new Map<string, ClassInfo>();
+  readonly classById = new Map<string, ClassInfo>();
   private readonly basesCache = new Map<string, ClassInfo[]>();
 
   constructor(all: FileFacts[]) {
@@ -206,10 +213,15 @@ export function resolveFacts(builder: GraphBuilder, all: FileFacts[]): void {
       }
     }
   }
+  const types = new TypeResolver(r, r.classById);
   const methods = methodCandidates(all);
   for (const f of all) {
     for (const call of f.calls) {
-      const outcome = resolveCall(r, call);
+      let outcome = resolveCall(r, call);
+      // Types only add links: what already resolves is left as it is.
+      if (outcome === "unresolved" && !f.broken && call.receiver && call.attr) {
+        outcome = types.method(call.scope, call.receiver, call.attr) ?? outcome;
+      }
       if (outcome === "external") builder.stats.externalCalls++;
       else if (outcome === "unresolved") {
         builder.stats.unresolvedCalls++;

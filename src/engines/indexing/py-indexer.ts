@@ -4,17 +4,10 @@ import { posix } from "node:path";
 import type { Node } from "web-tree-sitter";
 import type { SourceFile } from "../../contracts/repository.ts";
 import { type GraphBuilder, OrdinalCounter, isTestEntry, isTestPath, stableId } from "./index-common.ts";
-import {
-  type Binding,
-  type FileFacts,
-  type PyScope,
-  callFact,
-  chainOf,
-  paramNames,
-  resolveFacts,
-} from "./py-indexer/calls.ts";
+import { type Binding, type FileFacts, type PyScope, callFact, paramNames, resolveFacts } from "./py-indexer/calls.ts";
 import { pyFingerprint } from "./py-indexer/fingerprint.ts";
 import { pythonParser } from "./py-indexer/grammar.ts";
+import { chainOf, collectBinding, collectParams, noteMethod } from "./py-indexer/types.ts";
 
 // Builtin Python indexer (tree-sitter, WASM). Syntax only: no type checking, no execution of repo
 // code. Entities (Function/Method/Class), `exported`, cyclomatic complexity and Import edges with
@@ -82,8 +75,8 @@ function discover(
   root: Node,
 ): { facts: FileFacts; scopes: Map<number, PyScope> } {
   const ordinals = new OrdinalCounter();
-  const module: PyScope = { kind: "module", id: fileId, qname: "", table: new Map() };
-  const facts: FileFacts = { rel: f.rel, module, classes: [], calls: [] };
+  const module: PyScope = { kind: "module", id: fileId, qname: "", table: new Map(), vars: new Map() };
+  const facts: FileFacts = { rel: f.rel, broken: root.hasError, module, classes: [], calls: [] };
   const scopes = new Map<number, PyScope>();
   // `outer` is the decorated definition when `node` has decorators.
   const declare = (node: Node, scope: PyScope, outer: Node = node): void => {
@@ -108,7 +101,14 @@ function discover(
     });
     if (scope.kind === "module" && !name.startsWith("_")) builder.markExported(id, fileId);
     scope.table.set(name, { t: "ent", id, kind });
-    const inner: PyScope = { kind: isClass ? "class" : "function", id, qname, parent: scope, table: new Map() };
+    const inner: PyScope = {
+      kind: isClass ? "class" : "function",
+      id,
+      qname,
+      parent: scope,
+      table: new Map(),
+      vars: new Map(),
+    };
     if (scope.cls) {
       scope.cls.members.set(name, { id, kind });
       if (kind === "Method") scope.cls.methods.push({ name, id });
@@ -118,10 +118,25 @@ function discover(
         const chain = a ? chainOf(a) : undefined;
         return chain ? [chain] : [];
       });
-      inner.cls = { id, defScope: scope, bases, members: new Map(), methods: [] };
+      inner.cls = {
+        id,
+        defScope: scope,
+        bases,
+        members: new Map(),
+        methods: [],
+        scope: inner,
+        attrs: new Map(),
+        properties: new Set(),
+        entersSelf: new Set(),
+        test: isTestPath(f.rel),
+        broken: facts.broken,
+      };
       facts.classes.push(inner.cls);
     } else {
-      for (const p of paramNames(node.childForFieldName("parameters"))) inner.table.set(p, { t: "unres" });
+      const params = node.childForFieldName("parameters");
+      for (const p of paramNames(params)) inner.table.set(p, { t: "unres" });
+      collectParams(params, inner, scope);
+      if (scope.cls) noteMethod(scope.cls, id, inner, node, outer);
     }
     visit(body, inner);
   };
@@ -136,6 +151,7 @@ function discover(
       } else {
         if (c.type === "call") facts.calls.push(callFact(c, scope));
         else if (c.type === "import_statement" || c.type === "import_from_statement") scopes.set(c.id, scope);
+        else collectBinding(c, scope);
         visit(c, scope);
       }
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Python: `x.m()` and `self.a.m()` are `Call` links, no longer only `MayCall`, when the code states the class of the
+  receiver (annotation, constructor, `with`), so `impact`, `tests_for` and `dependencies` follow them; existing indexes
+  are rebuilt once.
+
 ## 0.4.0
 
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index

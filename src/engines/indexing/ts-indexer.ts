@@ -20,7 +20,7 @@ import { STANDARD_NAMES } from "./ts-indexer/standard-names.ts";
 // index-common.ts so another language indexer can reuse them.
 
 // Bump also when the entity fingerprints, or the way the bundled parsers shape the tree, change.
-export const GENERATOR = "codegraph-builtin/9";
+export const GENERATOR = "codegraph-builtin/10";
 
 export { isTestEntry, isTestPath, stableId } from "./index-common.ts";
 export { cyclomatic } from "./ts-indexer/metrics.ts";

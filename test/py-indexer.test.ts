@@ -780,7 +780,7 @@ describe("mixed repos and determinism", () => {
     assert.deepEqual(importsOf(g, "web/app.ts"), ["web/h.ts"]);
     assert.deepEqual(external(g, "svc/api.py"), ["express"]);
     assert.deepEqual(g.stats.skipped, [{ rel: "types.pyi", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/9");
+    assert.equal(g.generator, "codegraph-builtin/10");
   });
 
   test("two runs give byte-identical JSON; buildIndex works once the grammar is loaded", async (t) => {
@@ -955,5 +955,494 @@ describe("python MayCall for calls on untyped receivers", () => {
     const forward = buildIndexFrom(root, "r", input);
     assert.equal(forward.stats.links.MayCall, 2);
     assert.equal(strip(forward), strip(buildIndexFrom(root, "r", reversed)));
+  });
+});
+
+describe("python receiver types stated by the code", () => {
+  const GATE = [
+    "class Root:",
+    "    def inherited(self): pass",
+    "class Gate(Root):",
+    "    def admit(self): pass",
+    "class Other:",
+    "    def admit(self): pass",
+  ].join("\n");
+  const HEADER = ["from gate import Gate, Other", "from typing import Optional"];
+
+  /** `Call` edges of app.py (constructor calls left out) as `source -> target` qnames. */
+  const typed = (g: BuiltinGraph) =>
+    edges(g, "Call")
+      .filter((e) => !e.endsWith("!"))
+      .map((e) => e.replace(/@\d+$/, "").replace("app.py:", ""))
+      .sort();
+  const run = async (t: T, lines: string[], extra: Record<string, string> = {}) =>
+    typed(await index(t, { "gate.py": GATE, "app.py": [...HEADER, ...lines].join("\n"), ...extra }));
+  const to = (source: string, target = "Gate.admit", file = "gate.py") => `${source} -> ${file}:${target}`;
+  /** Every function `f<i>` of `lines` links to Gate.admit (or nothing at all does). */
+  const none = async (t: T, lines: string[], extra: Record<string, string> = {}) =>
+    assert.deepEqual(await run(t, lines, extra), []);
+
+  test("annotated parameter: plain, optional, string and dotted forms", async (t) => {
+    const got = await run(t, [
+      "import gate",
+      "import typing as t",
+      "def a(x: Gate): x.admit()",
+      "def b(x: Gate | None): x.admit()",
+      "def c(x: None | Gate): x.admit()",
+      "def d(x: Optional[Gate] = None): x.admit()",
+      'def e(x: "Gate"): x.admit()',
+      "def f(x: gate.Gate): x.admit()",
+      "def g(x: t.Optional[Gate]): x.admit()",
+      'def h(x: "Gate | None"): x.admit()',
+      'def i(x: Optional["Gate"]): x.admit()',
+      "def j(*, x: Gate): x.admit()",
+      "def k(x: Gate = None):",
+      "    x.admit()",
+      "def l(x: \"Optional['Gate']\"): x.admit()",
+    ]);
+    assert.deepEqual(got, [..."abcdefghijkl"].map((s) => to(s)).sort());
+  });
+
+  test("annotations that do not name one class give nothing", async (t) => {
+    await none(t, [
+      "def a(x: list[Gate]): x.admit()",
+      "def b(x: Gate | Other): x.admit()",
+      "def c(x: Union[Gate, Other]): x.admit()",
+      "def d(x: Type[Gate]): x.admit()",
+      "def e(*x: Gate): x.admit()",
+      "def f(**x: Gate): x.admit()",
+      "def g(x: Gate[int]): x.admit()",
+      'def h(x: "list[Gate]"): x.admit()',
+      "def i(x: None): x.admit()",
+      "def j(x=Gate): x.admit()",
+      "def k(x: Unknown): x.admit()",
+      "def l(x: Gate | Other | None): x.admit()",
+      "def m(x: Gate & None): x.admit()",
+      'def n(x: ""): x.admit()',
+      "def o(): nowhere.admit()",
+      "class K:",
+      "    def p(): x.admit()",
+      "    def q(self): return lambda: self.never.admit()",
+    ]);
+  });
+
+  test("annotated and constructed variables, also at module level and from nested functions", async (t) => {
+    const got = await run(t, [
+      "def a():",
+      "    x: Gate = make()",
+      "    x.admit()",
+      "def b():",
+      "    x = Gate()",
+      "    x.admit()",
+      "def c():",
+      "    x = None",
+      "    if y:",
+      "        x = Gate()",
+      "    x.admit()",
+      "def d():",
+      "    x = y = Gate()",
+      "    y.admit()",
+      "def e(x: Gate):",
+      "    def inner():",
+      "        x.admit()",
+      "def f():",
+      "    x: Gate",
+      "    x.admit()",
+      "def g(x: Gate | None = None):",
+      "    if x is None:",
+      "        x = Gate()",
+      "    x.admit()",
+      "shared = Gate()",
+      "def h(): shared.admit()",
+      "shared.admit()",
+      "def i(x: Gate): x.inherited()",
+    ]);
+    assert.deepEqual(
+      got,
+      [
+        to("a"),
+        to("app.py"),
+        to("b"),
+        to("c"),
+        to("d"),
+        to("e.inner"),
+        to("f"),
+        to("g"),
+        to("h"),
+        to("i", "Root.inherited"),
+      ].sort(),
+    );
+  });
+
+  test("two types, or any assignment that is not understood, leave the name untyped", async (t) => {
+    const bodies = [
+      ["x = Gate()", "x = Other()"],
+      ["x = Gate()", "x = make()"],
+      ["x = Gate()", "x = y"],
+      ["x = Gate()", "for x in xs: pass"],
+      ["x = Gate()", "[1 for x in xs]"],
+      ["x = Gate()", "with ctx() as x: pass"],
+      ["x = Gate()", "with ctx() as (x, y): pass"],
+      ["x = Gate()", "x, y = pair()"],
+      ["x = Gate()", "(x, *y) = pair()"],
+      ["x = Gate()", "[x] = pair()"],
+      ["x = Gate()", "if (x := make()): pass"],
+      ["x = Gate()", "x += 1"],
+      ["x = Gate()", "global x"],
+      ["x = Gate()", "try: pass", "except E as x: pass"],
+      ["x = Gate()", "del x"],
+      ["x = Gate()", "del y, x"],
+      ["x = Gate()", "lambda x: x"],
+      ["x = Gate()", "match y:", "    case x: pass"],
+      ["x = Gate()", "match y:", "    case [*x]: pass"],
+      ["x = Gate()", "match y:", "    case Other() as x: pass"],
+      ["x = Gate()", "match y:", "    case Other(k=x): pass"],
+      ["x = Gate()", "import x"],
+      ["x = Gate()", "def x(): pass"],
+      ["x: Gate = Other()"],
+      ["x = None"],
+      ["x = make()"],
+    ];
+    await none(
+      t,
+      bodies.flatMap((body, i) => [`def f${i}():`, ...body.map((l) => `    ${l}`), "    x.admit()"]),
+    );
+  });
+
+  test("conflicts on parameters and across scopes", async (t) => {
+    await none(t, [
+      "def a(x: Gate):",
+      "    x = make()",
+      "    x.admit()",
+      "def b(x):",
+      "    x = x or Gate()",
+      "    x.admit()",
+      "def c(x: Gate):",
+      "    def inner():",
+      "        nonlocal x",
+      "        x = make()",
+      "    x.admit()",
+      "y = Gate()",
+      "def d():",
+      "    global y",
+      "    y = make()",
+      "def e(): y.admit()",
+      "z = Gate()",
+      "def f(z): z.admit()",
+      "def g():",
+      "    z = make()",
+      "    z.admit()",
+    ]);
+  });
+
+  test("class names resolve from where they are written", async (t) => {
+    const got = await run(
+      t,
+      [
+        "from gate import Gate as Alias",
+        "import dup",
+        "def a(x: Alias): x.admit()",
+        "def b(x: dup.Gate): x.admit()",
+        "def c():",
+        "    from dup import Gate",
+        "    x = Gate()",
+        "    x.admit()",
+        "class Holder:",
+        "    class Gate:",
+        "        def admit(self): pass",
+        "    def d(self, x: Gate): x.admit()",
+        "    def e(self):",
+        "        x = Gate()",
+        "        x.admit()",
+      ],
+      { "dup.py": "class Gate:\n    def admit(self): pass\n" },
+    );
+    assert.deepEqual(
+      got,
+      [
+        to("Holder.d", "Holder.Gate.admit", "app.py"),
+        to("Holder.e"),
+        to("a"),
+        to("b", "Gate.admit", "dup.py"),
+        to("c", "Gate.admit", "dup.py"),
+      ].sort(),
+    );
+  });
+
+  test("a class name that is reassigned or shadowed is not a class", async (t) => {
+    await none(t, [
+      "def a(Gate):",
+      "    x = Gate()",
+      "    x.admit()",
+      "def b():",
+      "    Gate = factory()",
+      "    x = Gate()",
+      "    x.admit()",
+      "Other = patched(Other)",
+      "def c(x: Other): x.admit()",
+    ]);
+  });
+
+  test("library classes and protocols give no Call; MayCall stays as before", async (t) => {
+    const g = await index(t, {
+      "gate.py": GATE,
+      "app.py": [
+        "from sdk import Client",
+        "import sdk",
+        "from typing import Protocol",
+        "class Port(Protocol):",
+        "    def admit(self): pass",
+        "def a(x: Client): x.admit()",
+        "def b():",
+        "    x = sdk.Client()",
+        "    x.admit()",
+        "def c(): Client().admit()",
+        "def d(x: Port): x.admit()",
+      ].join("\n"),
+    });
+    assert.deepEqual(typed(g), []);
+    const froms = g.links
+      .filter((l) => l.type === "MayCall")
+      .map((l) => g.nodes.find((n) => n.id === l.source_id)?.name);
+    // c's receiver starts at a library name, so it had no MayCall before either.
+    assert.deepEqual([...new Set(froms)].sort(), ["a", "b", "d"]);
+  });
+
+  test("direct call on a constructor", async (t) => {
+    const got = await run(t, [
+      "import gate",
+      "def a(): Gate().admit()",
+      "def b(): gate.Gate().inherited()",
+      "def c(): make().admit()",
+      "def d(): Gate.build().admit()",
+    ]);
+    assert.deepEqual(got, [to("a"), to("b", "Root.inherited")].sort());
+  });
+
+  test("methods only: properties, class attributes and instance attributes are not linked", async (t) => {
+    await none(t, [
+      "from functools import cached_property",
+      "class K:",
+      "    @property",
+      "    def a(self): pass",
+      "    @cached_property",
+      "    def b(self): pass",
+      "    @property",
+      "    def c(self): pass",
+      "    @c.setter",
+      "    def c(self, v): pass",
+      "    class d: pass",
+      "    def e(self): pass",
+      "    e = None",
+      "    def f(self): pass",
+      "    def __init__(self):",
+      "        self.f = make()",
+      "def go(x: K):",
+      "    x.a()",
+      "    x.b()",
+      "    x.c()",
+      "    x.d()",
+      "    x.e()",
+      "    x.f()",
+      "    x.missing()",
+    ]);
+  });
+
+  test("with Gate() as x: only when __enter__ returns self", async (t) => {
+    const got = await run(t, [
+      "class Base:",
+      "    def __enter__(self):",
+      "        return self",
+      "    def run(self): pass",
+      "class Kid(Base): pass",
+      "class Wraps:",
+      "    def __enter__(self): return self.inner",
+      "    def run(self): pass",
+      "class Mixed:",
+      "    def __enter__(self):",
+      "        if y: return None",
+      "        return self",
+      "    def run(self): pass",
+      "class Gen:",
+      "    def __enter__(self):",
+      "        yield self",
+      "        return self",
+      "    def run(self): pass",
+      "class Later:",
+      "    async def __enter__(self): return self",
+      "    def run(self): pass",
+      "class Bare:",
+      "    def __enter__(self): pass",
+      "    def run(self): pass",
+      "def a():",
+      "    with Base() as x:",
+      "        x.run()",
+      "def b():",
+      "    with Kid() as x:",
+      "        x.run()",
+      "def c():",
+      "    with Wraps() as x:",
+      "        x.run()",
+      "def d():",
+      "    with Mixed() as x:",
+      "        x.run()",
+      "def e():",
+      "    with Gen() as x:",
+      "        x.run()",
+      "def f():",
+      "    with Later() as x:",
+      "        x.run()",
+      "def g():",
+      "    with Bare() as x:",
+      "        x.run()",
+      "def h():",
+      "    with Gate() as x:",
+      "        x.admit()",
+      "async def i():",
+      "    async with Base() as x:",
+      "        x.run()",
+    ]);
+    assert.deepEqual(got, [to("a", "Base.run", "app.py"), to("b", "Base.run", "app.py")].sort());
+  });
+
+  test("self attributes: constructor, annotated parameter, annotations and class level", async (t) => {
+    const got = await run(t, [
+      "class K:",
+      "    declared: Gate",
+      "    built = Gate()",
+      "    def __init__(self, gate: Gate, maybe: Optional[Gate] = None):",
+      "        self.a = Gate()",
+      "        self.b = gate",
+      "        self.c: Gate = make()",
+      "        self.d = None",
+      "        self.e = maybe",
+      "    def late(self): self.d = Gate()",
+      "    def u1(self): self.a.admit()",
+      "    def u2(self): self.b.admit()",
+      "    def u3(self): self.c.admit()",
+      "    def u4(self): self.d.admit()",
+      "    def u5(self): self.e.admit()",
+      "    def u6(self): self.declared.admit()",
+      "    def u7(self): self.built.admit()",
+      "    def u8(self):",
+      "        def later():",
+      "            self.a.admit()",
+      "    @classmethod",
+      "    def u9(cls): cls.built.admit()",
+    ]);
+    const expected = ["u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8.later", "u9"].map((u) => to(`K.${u}`));
+    assert.deepEqual(got, expected.sort());
+  });
+
+  test("self attributes: conflicts and receivers that are not the method's self", async (t) => {
+    await none(t, [
+      "class K:",
+      "    def __init__(self, gate, x: Gate):",
+      "        self.a = gate",
+      "        self.b = x",
+      "        self.c = Gate()",
+      "        self.d = Gate()",
+      "        self.e = Gate()",
+      "        self.f = Gate()",
+      "        self.g = Gate()",
+      "        self.h = None",
+      "        self.i = Gate()",
+      "        self.j = x",
+      "        x = make()",
+      "    def other(self):",
+      "        self.b = Other()",
+      "        self.c = make()",
+      "        self.d, y = pair()",
+      "        for self.e in xs: pass",
+      "        self.f += 1",
+      "        del self.g",
+      "        with ctx() as self.i: pass",
+      "    def u(self):",
+      "        self.a.admit()",
+      "        self.b.admit()",
+      "        self.c.admit()",
+      "        self.d.admit()",
+      "        self.e.admit()",
+      "        self.f.admit()",
+      "        self.g.admit()",
+      "        self.h.admit()",
+      "        self.i.admit()",
+      "        self.j.admit()",
+      "        self.never.admit()",
+      "        self.a.b.admit()",
+      "    @staticmethod",
+      "    def s(self): self.k.admit()",
+      "    def t(self):",
+      "        self = make()",
+      "        self.l.admit()",
+      "    def w(self): self.k = Gate()",
+      "    l = Gate()",
+      "    def x(me): me.c2 = Gate()",
+      "    def y(self): self.c2.admit()",
+      "def free(self): self.c.admit()",
+    ]);
+  });
+
+  test("self attributes: bases and subclasses share one type per name; test subclasses do not count", async (t) => {
+    const got = await run(
+      t,
+      [
+        "class Base:",
+        "    def __init__(self):",
+        "        self.a = Gate()",
+        "        self.b = Gate()",
+        "    def base_use(self):",
+        "        self.a.admit()",
+        "        self.b.admit()",
+        "        self.c.admit()",
+        "class Kid(Base):",
+        "    def __init__(self):",
+        "        self.b = Other()",
+        "        self.c = Gate()",
+        "    def kid_use(self):",
+        "        self.a.admit()",
+        "        self.b.admit()",
+        "class Sibling(Base):",
+        "    def __init__(self): self.d = Gate()",
+        "class Third(Base):",
+        "    def __init__(self): self.d = Other()",
+        "    def third_use(self): self.d.admit()",
+      ],
+      {
+        "tests/test_app.py": [
+          "from app import Base",
+          "class Fake(Base):",
+          "    def __init__(self): self.a = make()",
+          "    def use(self): self.a.admit()",
+        ].join("\n"),
+      },
+    );
+    // self.b conflicts with the subclass; self.c is only stated by a subclass.
+    assert.deepEqual(got, [to("Base.base_use"), to("Kid.kid_use"), to("Third.third_use", "Other.admit")]);
+  });
+
+  test("assignments from outside the class are not collected", async (t) => {
+    const got = await run(t, [
+      "class K:",
+      "    def __init__(self): self.a = Gate()",
+      "    def u(self): self.a.admit()",
+      "def patch(k: K): k.a = make()",
+    ]);
+    assert.deepEqual(got, [to("K.u")]);
+  });
+
+  test("nothing is typed from a file or class with syntax errors", async (t) => {
+    await none(t, ["def a(x: Gate): x.admit()", "x = = ="]);
+  });
+
+  test("a typed call is one Call; counts and stats follow", async (t) => {
+    const g = await index(t, {
+      "gate.py": GATE,
+      "app.py": ["from gate import Gate", "def a(x: Gate):", "    x.admit()", "    x.admit()"].join("\n"),
+    });
+    assert.deepEqual(edges(g, "Call"), ["app.py:a -> gate.py:Gate.admit@2"]);
+    assert.equal(callData(g, 2)?.count, 2);
+    assert.equal(g.stats.links.MayCall, 0);
+    assert.equal(g.stats.unresolvedCalls, 0);
   });
 });
