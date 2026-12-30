@@ -20,7 +20,7 @@ source files + git history  ->  JSON index  ->  LadybugDB graph  ->  MCP tools  
 2. **Graph.** The index, plus git churn and co-change data, is loaded into LadybugDB, an embedded graph database (the
    maintained fork of Kùzu). It runs inside the server process, with one file per repository and no separate server.
 3. **Queries.** The agent calls MCP tools over stdio. Before a query, the server checks whether files or `HEAD` changed
-   and re-indexes only if they did.
+   and re-indexes only if they did. A successful check is reused for 250 ms; `diff_vs_base` always checks.
 
 The JSON index is the source of truth. The graph is always rebuilt from it, so deleting the graph loses nothing.
 

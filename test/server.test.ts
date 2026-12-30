@@ -316,8 +316,13 @@ describe("tools", () => {
   test("files in dot directories and unsupported files are never indexed", async (t) => {
     const { text } = await setup(t);
     await text("index");
-    for (const path of [".hidden/secret.py", ".github/workflow.py", "README.md", ".env"]) {
-      assert.deepEqual(await text("list_file_entities", { path }), err(`File not found: ${path}`));
+    for (const [path, reason] of [
+      [".hidden/secret.py", "excluded directory"],
+      [".github/workflow.py", "excluded directory"],
+      ["README.md", "language not supported"],
+      [".env", "language not supported"],
+    ]) {
+      assert.deepEqual(await text("list_file_entities", { path }), err(`Not indexed: ${path} (${reason})`));
     }
   });
 

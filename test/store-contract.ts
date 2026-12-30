@@ -121,7 +121,7 @@ export function storeContract(b: Backend): void {
       assert.deepEqual(r.tests, ["test/handler.test.ts"]);
       const util = await impact(g, repoId, [{ path: "src/core/util.ts", name: "util" }], 3);
       assert.deepEqual(util.summary.modules, ["src/api", "src/web"]);
-      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), ["test/handler.test.ts"]);
+      assert.deepEqual((await testsFor(g, repoId, [{ path: "src/core/util.ts" }])).tests, ["test/handler.test.ts"]);
     });
 
     test("test lists hold runnable entries: a helper expands to the entries importing it", async () => {
@@ -139,8 +139,27 @@ export function storeContract(b: Backend): void {
         { file: "test/uses-helper.test.ts", entry: true },
       ]);
       const expected = ["test/handler.test.ts", "test/uses-helper.test.ts"];
-      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), expected);
-      assert.deepEqual(await testsFor(g, repoId, [{ path: "test/helpers.ts" }]), ["test/uses-helper.test.ts"]);
+      assert.deepEqual((await testsFor(g, repoId, [{ path: "src/core/util.ts" }])).tests, expected);
+      assert.deepEqual((await testsFor(g, repoId, [{ path: "test/helpers.ts" }])).tests, ["test/uses-helper.test.ts"]);
+      for (const f of Object.keys(files)) rmSync(join(config.directory, f));
+      resetFreshness();
+      await ensureFresh(config);
+    });
+
+    test("a test 8 calls away is found; impact says dependents go past depth", async () => {
+      const files: Record<string, string> = { "src/deep/c0.ts": "export function c0() { return 0; }\n" };
+      for (let i = 1; i < 8; i++) {
+        files[`src/deep/c${i}.ts`] =
+          `import { c${i - 1} } from "./c${i - 1}";\nexport const c${i} = () => c${i - 1}();\n`;
+      }
+      files["test/deep.test.ts"] = 'import { c7 } from "../src/deep/c7";\nc7();\n';
+      writeFiles(config.directory, files);
+      resetFreshness();
+      await ensureFresh(config);
+      const target = [{ path: "src/deep/c0.ts", name: "c0" }];
+      assert.deepEqual(await testsFor(g, repoId, target), { tests: ["test/deep.test.ts"], total: 1, truncated: false });
+      const r = await impact(g, repoId, target, 3);
+      assert.deepEqual([r.summary.depthLimited, r.summary.transitiveDependents], [true, 3]);
       for (const f of Object.keys(files)) rmSync(join(config.directory, f));
       resetFreshness();
       await ensureFresh(config);
@@ -151,8 +170,9 @@ export function storeContract(b: Backend): void {
       writeFiles(config.directory, files);
       resetFreshness();
       await ensureFresh(config);
-      const expected = ["test/handler.test.ts", "test/setup.ts"];
-      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), expected);
+      // setup.ts calls util itself; handler.test.ts is one call further out.
+      const expected = ["test/setup.ts", "test/handler.test.ts"];
+      assert.deepEqual((await testsFor(g, repoId, [{ path: "src/core/util.ts" }])).tests, expected);
       for (const f of Object.keys(files)) rmSync(join(config.directory, f));
       resetFreshness();
       await ensureFresh(config);
@@ -255,6 +275,27 @@ export function storeContract(b: Backend): void {
       assert.deepEqual(await g.fileNode(repoId, "nope.ts"), []);
     });
 
+    test("entitiesIn: the entities of the files, without file or folder nodes, in a stable order", async () => {
+      const rows = await g.entitiesIn(repoId, ["src/core/util.ts", "src/core/shape.ts"]);
+      assert.deepEqual(
+        rows.map((e) => `${e.file}:${e.start}:${e.qname}:${e.exported ?? false}`),
+        [
+          "src/core/shape.ts:0:Shape:true",
+          "src/core/shape.ts:0:Shape.area:false",
+          "src/core/shape.ts:0:Shape.describe:false",
+          "src/core/shape.ts:1:Square:true",
+          "src/core/shape.ts:1:Square.area:false",
+          "src/core/util.ts:0:util:true",
+        ],
+      );
+      assert.equal(rows.at(-1)?.cc, 2);
+      assert.deepEqual(await g.entitiesIn(repoId, ["src/core", "nope.ts"]), []);
+      assert.deepEqual(await g.entitiesIn(repoId, []), []);
+      assert.deepEqual(await g.entitiesIn(`${repoId}-other`, ["src/core/util.ts"]), []);
+      const whole = await estimateChange(g, repoId, [{ path: "src/core/util.ts" }]);
+      assert.deepEqual([whole.signals.maxCyclomatic, whole.signals.exportedTargets], [2, 1]);
+    });
+
     test("not found targets are tool errors", async () => {
       await assert.rejects(impact(g, repoId, [{ path: "nope.ts" }]), /File not found: nope.ts/);
       await assert.rejects(impact(g, repoId, [{ path: "src/core/util.ts", name: "nope" }]), /Entity not found/);
@@ -302,7 +343,7 @@ export function storeContract(b: Backend): void {
       const e = await callTool(config, "estimate_change", { targets: [{ path: "src/core/util.ts" }] });
       assert.ok(["S", "M", "L", "XL"].includes(JSON.parse(e.content[0].text).size));
       const tf = await callTool(config, "tests_for", { path: "src/core/util.ts", name: "util" });
-      assert.deepEqual(JSON.parse(tf.content[0].text), ["test/handler.test.ts"]);
+      assert.deepEqual(JSON.parse(tf.content[0].text), { tests: ["test/handler.test.ts"], total: 1, truncated: false });
     });
 
     test("sync reloads when the repo vanished from the store or HEAD moved", async () => {

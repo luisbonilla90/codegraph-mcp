@@ -301,6 +301,7 @@ describe("cypher_read logging", () => {
     assert.deepEqual(reject.fields, {
       tool: "cypher_read",
       errorClass: "UnsafeQueryError",
+      code: "guard",
       hash: hashQuery(rejected).hash,
     });
     assert.equal(byEvent(rec, "tool.result")[0].fields.guard, "rejected");
@@ -309,14 +310,14 @@ describe("cypher_read logging", () => {
     const broken = await callTool(config, "cypher_read", { query: failing }, deps);
     assert.equal(broken.isError, true);
     const err = byEvent(rec, "error")[0];
-    assert.deepEqual(Object.keys(err.fields).sort(), ["errorClass", "hash", "tool"]);
+    assert.deepEqual(Object.keys(err.fields).sort(), ["code", "errorClass", "hash", "tool"]);
     assert.equal(err.fields.hash, hashQuery(failing).hash);
 
     rec.records.length = 0;
     await callTool(config, "cypher_read", { query: 42 }, deps); // invalid arguments: no query to hash
     assert.deepEqual(
       { ...byEvent(rec, "error")[0].fields },
-      { tool: "cypher_read", errorClass: "Error", hash: undefined },
+      { tool: "cypher_read", errorClass: "Error", code: "invalid-args", hash: undefined },
     );
   });
 
@@ -331,6 +332,80 @@ describe("cypher_read logging", () => {
     }
     assert.ok(rec.records.length > 6);
     assert.ok(!JSON.stringify(rec.records).includes(MARK), JSON.stringify(rec.records));
+  });
+});
+
+describe("error codes", () => {
+  test("every error event of a tool carries a code from the fixed list", async (t) => {
+    const config = configAt(t);
+    t.after(() => closeStores());
+    resetFreshness();
+    writeFiles(config.directory, { "src/x.rs": "fn x() {}\n" });
+    const rec = recorder();
+    const deps = serverDeps(rec);
+    const calls: [string, unknown, string][] = [
+      ["impact", { path: "src/none.js" }, "file-not-found"],
+      ["list_file_entities", { path: "src/none.js" }, "file-not-found"],
+      ["impact", { path: "src/x.rs" }, "not-indexed"],
+      ["impact", { path: "src/util.js", name: "nope" }, "entity-not-found"],
+      ["list_entity_relationships", { path: "src/util.js", name: "nope" }, "entity-not-found"],
+      ["find_entity", {}, "invalid-args"],
+      ["find_entity", { name: "foo", worktree: "nope" }, "invalid-worktree"],
+      ["diff_vs_base", {}, "not-a-repo"],
+    ];
+    for (const [name, args, code] of calls) {
+      rec.records.length = 0;
+      await callTool(config, name, args, deps);
+      assert.deepEqual(
+        byEvent(rec, "error").map((r) => r.fields.code),
+        [code],
+        `${name} ${JSON.stringify(args)}`,
+      );
+    }
+
+    rec.records.length = 0;
+    await callTool(configAt(t, "none"), "find_entity", { name: "foo" }, deps);
+    assert.equal(byEvent(rec, "error")[0].fields.code, "no-store");
+  });
+
+  test("an unknown error, or one with a code of its own, gets the generic code", async (t) => {
+    const config = configAt(t);
+    t.after(() => closeStores());
+    for (const thrown of [new TypeError("x"), Object.assign(new Error("x"), { code: "EACCES" }), "x", null]) {
+      resetFreshness();
+      const rec = recorder();
+      const failing: ServerDeps = {
+        store: async () => {
+          throw thrown;
+        },
+        logger: rec,
+      };
+      await callTool(config, "find_entity", { name: "foo" }, failing);
+      assert.equal(byEvent(rec, "error")[0].fields.code, "internal");
+    }
+  });
+
+  test("cypher_read says guard, parse or engine, never the engine's message", async (t) => {
+    const config = configAt(t);
+    t.after(() => closeStores());
+    resetFreshness();
+    const rec = recorder();
+    const deps = serverDeps(rec);
+    const cases: [string, string][] = [
+      ["MATCH (n:CodeNode) SET n.x = 1", "guard"],
+      ["MATCH (n:CodeNode RETURN n", "parse"],
+      ["MATCH (n:CodeNode) RETURN n.SECRETMARKER", "parse"],
+      ["UNWIND [0] AS SECRETMARKER RETURN 1 % SECRETMARKER AS x", "engine"],
+    ];
+    for (const [query, code] of cases) {
+      rec.records.length = 0;
+      const r = await callTool(config, "cypher_read", { query }, deps);
+      assert.equal(r.isError, true);
+      const event = rec.records.find((x) => x.event === "error" || x.event === "guard.reject") as Rec;
+      assert.equal(event.fields.code, code, query);
+      assert.deepEqual(Object.keys(event.fields).sort(), ["code", "errorClass", "hash", "tool"]);
+      assert.ok(!JSON.stringify(rec.records).includes("SECRETMARKER"));
+    }
   });
 });
 

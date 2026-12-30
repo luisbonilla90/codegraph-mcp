@@ -164,7 +164,7 @@ Nodo `Import` + link `ImportSource` al archivo destino:
 
 - `list_file_entities`: resultado ordenado por `start`, `end`, `name`.
 - `list_entity_relationships`: con varias entidades del mismo nombre en el archivo (por ejemplo dos `run`), devuelve las de todas, o pide desambiguar con línea (decidirlo).
-- Mensajes de error estables: `File not found`, `Entity not found`, `Index not found`, `Index file is malformed`.
+- Mensajes de error estables: `File not found`, `Not indexed`, `Entity not found`, `Index not found`, `Index file is malformed`.
 - Tras reindexar, las consultas ven los datos nuevos (sin caché vieja).
 
 ## 15. Golden tests
