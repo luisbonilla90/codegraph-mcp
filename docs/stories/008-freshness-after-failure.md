@@ -1,6 +1,6 @@
 # Story 008 — No responder con datos viejos tras un fallo o una edición
 
-**Estado:** pendiente · **Tipo:** fix · **Prioridad:** 2 · **Tamaño:** S · **Afecta:** `managers/sync.ts`
+**Estado:** hecho · **Tipo:** fix · **Prioridad:** 2 · **Tamaño:** S · **Afecta:** `managers/sync.ts`
 
 ## Problema
 

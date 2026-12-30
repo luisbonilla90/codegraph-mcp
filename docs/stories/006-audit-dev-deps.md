@@ -1,6 +1,6 @@
 # Story 006 — Desbloquear el audit de CI
 
-**Estado:** pendiente · **Tipo:** chore · **Prioridad:** 1 (bloquea todo PR) · **Tamaño:** S · **Afecta:** `package.json`, `SECURITY.md`
+**Estado:** hecho · **Tipo:** chore · **Prioridad:** 1 (bloquea todo PR) · **Tamaño:** S · **Afecta:** `package.json`, `SECURITY.md`
 
 ## Problema
 

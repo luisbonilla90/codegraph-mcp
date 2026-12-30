@@ -1,6 +1,6 @@
 # Story 013 — Alinear la documentación y decidir la publicación
 
-**Estado:** pendiente (la publicación requiere decisión del dueño) · **Tipo:** docs · **Prioridad:** 6 · **Tamaño:** S · **Afecta:** docs, `Makefile`, npm
+**Estado:** documentación hecha; falta decidir la publicación en npm · **Tipo:** docs · **Prioridad:** 6 · **Tamaño:** S · **Afecta:** docs, `Makefile`, npm
 
 ## Problema
 

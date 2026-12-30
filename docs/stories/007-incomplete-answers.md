@@ -1,6 +1,6 @@
 # Story 007 — Avisar cuando una respuesta está incompleta
 
-**Estado:** pendiente · **Tipo:** fix · **Prioridad:** 2 · **Tamaño:** L (2 PR) · **Afecta:** `tests_for`, `impact`, `estimate_change`, `diff_vs_base`
+**Estado:** hecho · **Tipo:** fix · **Prioridad:** 2 · **Tamaño:** L (2 PR) · **Afecta:** `tests_for`, `impact`, `estimate_change`, `diff_vs_base`
 
 ## Problema
 
