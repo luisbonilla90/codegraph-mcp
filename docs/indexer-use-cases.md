@@ -69,7 +69,8 @@ Nodo `Import` + link `ImportSource` al archivo destino:
 - Callbacks: `arr.map(fn)` cuenta como referencia, no como llamada (decidirlo).
 - Shadowing: un `foo` local que oculta al importado resuelve al local.
 - Dos funciones con el mismo nombre en archivos distintos: cada llamada apunta a la correcta. Este es el caso que el binario actual probablemente falla.
-- Llamada a método de una instancia sin tipo conocido: link por nombre marcado como `data.resolved: false`, o se omite.
+- Llamada a método de una instancia sin tipo conocido: link `MayCall` por nombre, aparte de `Call`, o ninguno (nombre
+  estándar o más de 8 candidatos). Ver `docs/stories/004-inferred-calls.md`.
 - Recursión: `f → f`.
 - Optional call `a?.()` y tagged templates.
 
