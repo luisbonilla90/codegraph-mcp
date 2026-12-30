@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { withCode } from "../contracts/errors.ts";
 import type { BuiltinGraph, Graph } from "../contracts/graph.ts";
 import { byCodeUnit } from "../utilities/compare.ts";
 import type { Config } from "../utilities/config.ts";
@@ -24,6 +25,8 @@ export type IndexState = {
    * `head.dirty` is computed at query time instead.
    */
   dirty: boolean | null;
+  /** The index is being rewritten, or was and nothing finished the job: it cannot be trusted as it is. */
+  incomplete?: true;
 };
 
 type Location = Pick<Config, "directory" | "indexDir" | "lockBase">;
@@ -84,6 +87,19 @@ export function writeState(config: Location, state: IndexState): void {
   writeFileAtomic(statePathFor(config), JSON.stringify(state));
 }
 
+/**
+ * To be called, holding the sync lock, before the repo's index is rewritten; only a later writeState clears the
+ * mark. What the last complete sync recorded stays readable meanwhile.
+ */
+export function markStateIncomplete(config: Location): void {
+  const state = readState(config);
+  if (state) writeState(config, { ...state, incomplete: true });
+}
+
+export function removeState(config: Location): void {
+  rmSync(statePathFor(config), { force: true });
+}
+
 export function indexExists(config: Location): boolean {
   try {
     statSync(indexPathFor(config));
@@ -95,17 +111,17 @@ export function indexExists(config: Location): boolean {
 
 export function loadGraph(indexPath: string): Graph {
   if (!existsSync(indexPath)) {
-    throw new Error("Index not found. Run the `index` tool first.");
+    throw withCode("index-missing", new Error("Index not found. Run the `index` tool first."));
   }
   let graph: unknown;
   try {
     graph = JSON.parse(readFileSync(indexPath, "utf-8"));
   } catch {
-    throw new Error("Index file is malformed. Re-run the `index` tool.");
+    throw withCode("index-malformed", new Error("Index file is malformed. Re-run the `index` tool."));
   }
   const g = graph as Partial<Graph> | null;
   if (!g || !Array.isArray(g.nodes) || !Array.isArray(g.links)) {
-    throw new Error("Index file is malformed. Re-run the `index` tool.");
+    throw withCode("index-malformed", new Error("Index file is malformed. Re-run the `index` tool."));
   }
   return g as Graph;
 }

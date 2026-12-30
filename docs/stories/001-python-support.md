@@ -1,6 +1,6 @@
 # Story 001 — Soporte para Python en el indexador
 
-**Estado:** implementada en `design-cleanup-and-python` (pendiente revisión de precisión) · **Prioridad:** alta · **Tamaño estimado:** XL (≈ 8–10 días: spike 0,5 d + 3 PR)
+**Estado:** implementada y en `main` desde el 2026-12-05 (merge `82c5d32`); la revisión de precisión del PR2 no quedó registrada · **Prioridad:** alta · **Tamaño estimado:** XL (≈ 8–10 días: spike 0,5 d + 3 PR)
 
 ## Historia
 

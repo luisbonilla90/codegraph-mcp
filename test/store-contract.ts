@@ -121,7 +121,7 @@ export function storeContract(b: Backend): void {
       assert.deepEqual(r.tests, ["test/handler.test.ts"]);
       const util = await impact(g, repoId, [{ path: "src/core/util.ts", name: "util" }], 3);
       assert.deepEqual(util.summary.modules, ["src/api", "src/web"]);
-      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), ["test/handler.test.ts"]);
+      assert.deepEqual((await testsFor(g, repoId, [{ path: "src/core/util.ts" }])).tests, ["test/handler.test.ts"]);
     });
 
     test("test lists hold runnable entries: a helper expands to the entries importing it", async () => {
@@ -139,8 +139,27 @@ export function storeContract(b: Backend): void {
         { file: "test/uses-helper.test.ts", entry: true },
       ]);
       const expected = ["test/handler.test.ts", "test/uses-helper.test.ts"];
-      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), expected);
-      assert.deepEqual(await testsFor(g, repoId, [{ path: "test/helpers.ts" }]), ["test/uses-helper.test.ts"]);
+      assert.deepEqual((await testsFor(g, repoId, [{ path: "src/core/util.ts" }])).tests, expected);
+      assert.deepEqual((await testsFor(g, repoId, [{ path: "test/helpers.ts" }])).tests, ["test/uses-helper.test.ts"]);
+      for (const f of Object.keys(files)) rmSync(join(config.directory, f));
+      resetFreshness();
+      await ensureFresh(config);
+    });
+
+    test("a test 8 calls away is found; impact says dependents go past depth", async () => {
+      const files: Record<string, string> = { "src/deep/c0.ts": "export function c0() { return 0; }\n" };
+      for (let i = 1; i < 8; i++) {
+        files[`src/deep/c${i}.ts`] =
+          `import { c${i - 1} } from "./c${i - 1}";\nexport const c${i} = () => c${i - 1}();\n`;
+      }
+      files["test/deep.test.ts"] = 'import { c7 } from "../src/deep/c7";\nc7();\n';
+      writeFiles(config.directory, files);
+      resetFreshness();
+      await ensureFresh(config);
+      const target = [{ path: "src/deep/c0.ts", name: "c0" }];
+      assert.deepEqual(await testsFor(g, repoId, target), { tests: ["test/deep.test.ts"], total: 1, truncated: false });
+      const r = await impact(g, repoId, target, 3);
+      assert.deepEqual([r.summary.depthLimited, r.summary.transitiveDependents], [true, 3]);
       for (const f of Object.keys(files)) rmSync(join(config.directory, f));
       resetFreshness();
       await ensureFresh(config);
@@ -151,8 +170,9 @@ export function storeContract(b: Backend): void {
       writeFiles(config.directory, files);
       resetFreshness();
       await ensureFresh(config);
-      const expected = ["test/handler.test.ts", "test/setup.ts"];
-      assert.deepEqual(await testsFor(g, repoId, [{ path: "src/core/util.ts" }]), expected);
+      // setup.ts calls util itself; handler.test.ts is one call further out.
+      const expected = ["test/setup.ts", "test/handler.test.ts"];
+      assert.deepEqual((await testsFor(g, repoId, [{ path: "src/core/util.ts" }])).tests, expected);
       for (const f of Object.keys(files)) rmSync(join(config.directory, f));
       resetFreshness();
       await ensureFresh(config);
@@ -217,6 +237,41 @@ export function storeContract(b: Backend): void {
       await ensureFresh(config);
     });
 
+    test("methods excluded from inference: their mark, and impact on a method, class or file", async () => {
+      const many = Array.from({ length: 9 }, (_, i) => `export class M${i} { launch() {} }\n`).join("");
+      const files = {
+        "src/core/cache.ts": "export class Cache { get() { return 1; } put() { return 2; } }\n",
+        "src/core/many.ts": many,
+        "src/api/job.js": "export function job(x) { x.get(); x.launch(); }\n",
+      };
+      writeFiles(config.directory, files);
+      resetFreshness();
+      await ensureFresh(config);
+      const [get] = await g.entitiesNamed(repoId, "src/core/cache.ts", "Cache.get");
+      const [put] = await g.entitiesNamed(repoId, "src/core/cache.ts", "Cache.put");
+      const [cache] = await g.entitiesNamed(repoId, "src/core/cache.ts", "Cache");
+      assert.equal(get.inference, "common-name");
+      assert.equal(put.inference ?? null, null);
+      const excluded = { name: "Cache.get", file: "src/core/cache.ts", reason: "common-name" };
+      for (const ids of [[get.id], [cache.id], [get.id, cache.id]]) {
+        assert.deepEqual(await g.excludedFromInference(repoId, ids), [excluded]);
+      }
+      assert.deepEqual(await g.excludedFromInference(repoId, [put.id]), []);
+      assert.deepEqual(await g.excludedFromInference(repoId, []), []);
+      const call = async (path: string, name?: string) =>
+        JSON.parse((await callTool(config, "impact", { path, name })).content[0].text).possibleCallers;
+      const listed = { total: 1, truncated: false, items: [excluded] };
+      assert.deepEqual((await call("src/core/cache.ts", "Cache.get")).excluded, listed);
+      assert.deepEqual((await call("src/core/cache.ts", "Cache")).excluded, listed);
+      assert.deepEqual((await call("src/core/cache.ts")).excluded, listed);
+      assert.equal("excluded" in (await call("src/core/cache.ts", "Cache.put")), false);
+      const launch = (await call("src/core/many.ts", "M3.launch")).excluded;
+      assert.deepEqual(launch.items, [{ name: "M3.launch", file: "src/core/many.ts", reason: "many-candidates" }]);
+      for (const f of Object.keys(files)) rmSync(join(config.directory, f));
+      resetFreshness();
+      await ensureFresh(config);
+    });
+
     test("dependencies list callees, imported files and packages", async () => {
       const r = await dependencies(g, repoId, [{ path: "src/api/handler.ts", name: "handle" }], 3);
       const reached = r.byFile.flatMap((x) => x.entities.map((e) => `${x.file}:${e}`));
@@ -253,6 +308,27 @@ export function storeContract(b: Backend): void {
       assert.deepEqual(await g.idsInFiles(repoId, []), []);
       assert.deepEqual(await g.neighbors(repoId, [], "in", 10), []);
       assert.deepEqual(await g.fileNode(repoId, "nope.ts"), []);
+    });
+
+    test("entitiesIn: the entities of the files, without file or folder nodes, in a stable order", async () => {
+      const rows = await g.entitiesIn(repoId, ["src/core/util.ts", "src/core/shape.ts"]);
+      assert.deepEqual(
+        rows.map((e) => `${e.file}:${e.start}:${e.qname}:${e.exported ?? false}`),
+        [
+          "src/core/shape.ts:0:Shape:true",
+          "src/core/shape.ts:0:Shape.area:false",
+          "src/core/shape.ts:0:Shape.describe:false",
+          "src/core/shape.ts:1:Square:true",
+          "src/core/shape.ts:1:Square.area:false",
+          "src/core/util.ts:0:util:true",
+        ],
+      );
+      assert.equal(rows.at(-1)?.cc, 2);
+      assert.deepEqual(await g.entitiesIn(repoId, ["src/core", "nope.ts"]), []);
+      assert.deepEqual(await g.entitiesIn(repoId, []), []);
+      assert.deepEqual(await g.entitiesIn(`${repoId}-other`, ["src/core/util.ts"]), []);
+      const whole = await estimateChange(g, repoId, [{ path: "src/core/util.ts" }]);
+      assert.deepEqual([whole.signals.maxCyclomatic, whole.signals.exportedTargets], [2, 1]);
     });
 
     test("not found targets are tool errors", async () => {
@@ -302,7 +378,7 @@ export function storeContract(b: Backend): void {
       const e = await callTool(config, "estimate_change", { targets: [{ path: "src/core/util.ts" }] });
       assert.ok(["S", "M", "L", "XL"].includes(JSON.parse(e.content[0].text).size));
       const tf = await callTool(config, "tests_for", { path: "src/core/util.ts", name: "util" });
-      assert.deepEqual(JSON.parse(tf.content[0].text), ["test/handler.test.ts"]);
+      assert.deepEqual(JSON.parse(tf.content[0].text), { tests: ["test/handler.test.ts"], total: 1, truncated: false });
     });
 
     test("sync reloads when the repo vanished from the store or HEAD moved", async () => {
