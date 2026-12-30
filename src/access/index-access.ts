@@ -24,6 +24,8 @@ export type IndexState = {
    * `head.dirty` is computed at query time instead.
    */
   dirty: boolean | null;
+  /** The index is being rewritten, or was and nothing finished the job: it cannot be trusted as it is. */
+  incomplete?: true;
 };
 
 type Location = Pick<Config, "directory" | "indexDir" | "lockBase">;
@@ -82,6 +84,19 @@ export function readState(config: Location): IndexState | undefined {
 
 export function writeState(config: Location, state: IndexState): void {
   writeFileAtomic(statePathFor(config), JSON.stringify(state));
+}
+
+/**
+ * To be called, holding the sync lock, before the repo's index is rewritten; only a later writeState clears the
+ * mark. What the last complete sync recorded stays readable meanwhile.
+ */
+export function markStateIncomplete(config: Location): void {
+  const state = readState(config);
+  if (state) writeState(config, { ...state, incomplete: true });
+}
+
+export function removeState(config: Location): void {
+  rmSync(statePathFor(config), { force: true });
 }
 
 export function indexExists(config: Location): boolean {

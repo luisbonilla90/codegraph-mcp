@@ -72,6 +72,11 @@ Graph tools (need a graph store; each first brings the graph up to date):
 | `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files, entities added, removed or changed in place (signature or body), new side-effect and introduced edges, broken dependents, tests to run |
 | `cypher_read`     | `query`, `params?`                                                                                                                                                       | read-only Cypher on LadybugDB (guarded, read-only connection, 10 s, 200 rows); `$repo` is bound                                                      |
 
+Before each query, and each listing from the JSON index, the server checks whether files or `HEAD` changed and
+re-indexes only if they did. A successful check is reused for 250 ms, counted from when the files were read, so only
+an edit made within that window can be missed; `diff_vs_base` always checks. A failed re-index is reported as an error
+and retried by the next call.
+
 ## Hardened: what changed
 
 | Upstream                                                                            | This project                                                                                                                                                                                                      |
@@ -178,7 +183,8 @@ root's, more only while that many calls are running.
 
 `--sync <directory>` re-indexes and reloads the graph store, then exits.
 `--index-only <directory> [<output.json>]` indexes without starting the server; without an output it
-writes to the index path the server reads (`scripts/index-repo` uses this).
+writes to the index path the server reads (`scripts/index-repo` uses this). It does not load the graph store, so the
+next query re-indexes; the same happens after a re-index that failed or was killed.
 
 ### Logs
 
