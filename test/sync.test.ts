@@ -49,7 +49,13 @@ describe("ensureFresh git usage", () => {
 
     resetFreshness();
     assert.equal((await ensureFresh(config, { force: true })).reason, "forced");
-    assert.equal(logs().length, 2);
+    assert.equal(logs().length, 1, "same HEAD and day: history is not read again");
+
+    writeFiles(repo.root, { "a.ts": "export const a = 2;\n" });
+    repo.commit("two");
+    resetFreshness();
+    assert.equal((await ensureFresh(config)).status, "reindexed");
+    assert.equal(logs().length, 2, "a new commit reads it again");
   });
 });
 

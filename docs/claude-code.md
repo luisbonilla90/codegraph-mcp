@@ -108,6 +108,8 @@ Caveats when reading these metrics:
 - `fanIn`/`fanOut` exist only on entities; they are `null` on `File` nodes.
 - `fanIn` includes callers from tests, so it overstates how coupled production code is.
 - `CO_CHANGES` needs git history: with few commits it carries no signal.
+- History is read once per HEAD and UTC day in a running process, and kept in memory only. A change to a
+  `.gitattributes` file (marking files as binary, say) shows in it after the next commit, day or restart.
 - History (`commits`, `churn`, `CO_CHANGES`) follows renames as git detects them, by similarity: a file moved and
   rewritten in one commit counts as new, a split file keeps its history in one part only, and two files that swap names
   in one commit keep the history of the path. With parallel branches the order is approximate. A file deleted and

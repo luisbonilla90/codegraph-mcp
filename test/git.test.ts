@@ -1,10 +1,11 @@
 // Git history: log parsing (churn, authors, co-changes) and reading a real repository.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
+  HISTORY_DAYS,
   gitBlobSha,
   gitEnv,
   gitHead,
@@ -356,6 +357,104 @@ describe("git history from a real repository", () => {
     assert.equal(h?.head, head);
     assert.equal(h?.files.size, 0);
     assert.deepEqual(h?.coChanges, []);
+  });
+});
+
+describe("git log memory", () => {
+  const DAY = 86_400_000;
+  /** Noon UTC of today, so that a few hours either way stay in the same day. */
+  const noon = () => Math.floor(Date.now() / DAY) * DAY + DAY / 2;
+  const logs = (shim: ReturnType<typeof gitShim>) => shim.calls().filter((c) => c.includes("log")).length;
+  const all = () => true;
+
+  test("same HEAD and day run git log once; a new commit or a new day runs it again", async (t) => {
+    const repo = gitRepo(t, { "a.ts": "1\n" });
+    const shim = gitShim(t);
+    const now = noon();
+    const first = await readHistory(repo.root, all, now);
+    assert.deepEqual(await readHistory(repo.root, all, now + 3_600_000), first);
+    assert.equal(logs(shim), 1);
+    await readHistory(repo.root, all, now + DAY);
+    assert.equal(logs(shim), 2);
+    writeFiles(repo.root, { "a.ts": "1\n2\n" });
+    repo.commit("two");
+    const after = await readHistory(repo.root, all, now);
+    assert.equal(logs(shim), 3);
+    assert.equal(after?.files.get("a.ts")?.commits, 2);
+    assert.notEqual(after?.head, first?.head);
+  });
+
+  test("the window starts 180 days before the current UTC day", async (t) => {
+    const repo = gitRepo(t, { "a.ts": "1\n" });
+    const committed = Number(repo.git("log", "-1", "--format=%ct")) * 1000;
+    const lastDay = (Math.floor(committed / DAY) + HISTORY_DAYS) * DAY;
+    assert.equal((await readHistory(repo.root, all, lastDay + DAY - 1))?.files.size, 1);
+    assert.equal((await readHistory(repo.root, all, lastDay + DAY))?.files.size, 0);
+  });
+
+  test("the files kept are chosen on every call, and uncommitted files change nothing", async (t) => {
+    const repo = gitRepo(t, { "a.ts": "1\n", "b.ts": "1\n" });
+    const shim = gitShim(t);
+    const only = await readHistory(repo.root, (p) => p === "a.ts");
+    assert.deepEqual([...(only?.files.keys() ?? [])], ["a.ts"]);
+    const before = await readHistory(repo.root, all);
+    writeFiles(repo.root, { "new.ts": "1\n" });
+    assert.deepEqual(await readHistory(repo.root, all), before);
+    assert.deepEqual([...(before?.files.keys() ?? [])].sort(), ["a.ts", "b.ts"]);
+    assert.equal(logs(shim), 1);
+  });
+
+  test("concurrent reads of one key share one git log", async (t) => {
+    const repo = gitRepo(t, { "a.ts": "1\n" });
+    const shim = gitShim(t);
+    const [x, y] = await Promise.all([readHistory(repo.root, all), readHistory(repo.root, all)]);
+    assert.deepEqual(x, y);
+    assert.equal(x?.files.size, 1);
+    assert.equal(logs(shim), 1);
+  });
+
+  test("a failed git log is not kept, not even when it was shared", async (t) => {
+    const repo = gitRepo(t, { "a.ts": "1\n" });
+    const head = repo.git("rev-parse", "HEAD").trim();
+    const object = join(repo.root, ".git", "objects", head.slice(0, 2), head.slice(2));
+    const good = readFileSync(object);
+    chmodSync(object, 0o600);
+    writeFileSync(object, "garbage");
+    const shim = gitShim(t);
+    const failed = await Promise.all([readHistory(repo.root, all), readHistory(repo.root, all)]);
+    assert.deepEqual(
+      failed.map((h) => h?.files.size),
+      [0, 0],
+    );
+    assert.equal(logs(shim), 1);
+    writeFileSync(object, good);
+    assert.equal((await readHistory(repo.root, all))?.files.size, 1);
+    assert.equal(logs(shim), 2);
+  });
+
+  test("three logs are kept, the least recently used dropped first", async (t) => {
+    const [a, b, c, d] = [1, 2, 3, 4].map(() => gitRepo(t, { "a.ts": "1\n" }).root);
+    const shim = gitShim(t);
+    const read = async (root: string) => {
+      const before = logs(shim);
+      await readHistory(root, all);
+      return logs(shim) - before;
+    };
+    assert.deepEqual([await read(a), await read(b), await read(c), await read(a)], [1, 1, 1, 0]);
+    assert.equal(await read(d), 1); // drops b
+    assert.deepEqual([await read(c), await read(a), await read(d)], [0, 0, 0]);
+    assert.equal(await read(b), 1);
+  });
+
+  test("a shallow clone that is deepened is read again, its HEAD unmoved", async (t) => {
+    const src = gitRepo(t, { "a.ts": "1\n" });
+    writeFiles(src.root, { "a.ts": "1\n2\n" });
+    src.commit("two");
+    const clone = join(tempDir(t, "codegraph-shallow-"), "clone");
+    execFileSync("git", ["clone", "-q", "--depth=1", `file://${src.root}`, clone], { stdio: "ignore" });
+    assert.equal((await readHistory(clone, all))?.files.get("a.ts")?.commits, 1);
+    execFileSync("git", ["-C", clone, "fetch", "-q", "--unshallow"], { stdio: "ignore" });
+    assert.equal((await readHistory(clone, all))?.files.get("a.ts")?.commits, 2);
   });
 });
 
