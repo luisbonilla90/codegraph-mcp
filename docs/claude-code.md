@@ -23,7 +23,8 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
 
 - **Planning a feature or bugfix**: call `estimate_change` with the entities/files you expect to touch.
   Report its size, reasons and `crossModule`/`hiddenCoupling` signals in the plan. Treat the S/M/L/XL
-  size as a rough guide; the signals carry the real information.
+  size as a rough guide; the signals carry the real information. For a file target (no `name`),
+  `maxCyclomatic` and `exportedTargets` describe the entities it declares.
 - **Before editing a function, class or shared file**: call `impact` (default depth 3). If dependents
   live in other modules or the target is exported, check those call sites before changing signatures.
 - **Locating code**: prefer `find_entity` over grep for symbol lookups; use `dependencies` to see what a

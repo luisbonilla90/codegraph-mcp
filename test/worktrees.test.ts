@@ -23,7 +23,7 @@ import { listWorktrees } from "../src/access/repository/worktrees.ts";
 import { TOOLS, callTool, createServer } from "../src/clients/server.ts";
 import { ensureBaseIndex } from "../src/managers/base-index.ts";
 import { useRoot } from "../src/managers/roots.ts";
-import { resetFreshness } from "../src/managers/sync.ts";
+import { type ServerDeps, resetFreshness } from "../src/managers/sync.ts";
 import type { Config } from "../src/utilities/config.ts";
 import { type Logger, NOOP_LOGGER } from "../src/utilities/logger.ts";
 import { configFor, fileMode, gitRepo, gitShim, listTree, readJson, tempDir, writeFiles } from "./helpers.ts";
@@ -56,16 +56,18 @@ function split(r: CallResult): { head?: Head; body: string; isError: boolean } {
   return { head: JSON.parse(line.slice("codegraph: ".length)), body: all.slice(nl + 1), isError };
 }
 
-async function connect(t: TestContext, config: Config, logger?: Logger) {
+/** `now` replaces the clock of the freshness check. */
+async function connect(t: TestContext, config: Config, logger?: Logger, now?: () => number) {
   const stores = new Set<object>();
-  const server = createServer(config, {
+  const deps: ServerDeps = {
     store: async (c) => {
       const s = await openStore(c, logger ?? NOOP_LOGGER);
       stores.add(s);
       return s;
     },
     logger: logger ?? NOOP_LOGGER,
-  });
+  };
+  const server = createServer(config, now ? { ...deps, sync: { ...deps, now } } : deps);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0" });
@@ -476,6 +478,56 @@ describe("a worktree removed during a call", () => {
   }
 });
 
+describe("a file missing during a call", () => {
+  const changed = "the worktree changed while being examined; retry";
+
+  /** A store that fails with `error` when the query opens it (the sync opens it first). */
+  const failingStore = (error: () => Error): Parameters<typeof callTool>[3] => {
+    let opened = 0;
+    return {
+      logger: NOOP_LOGGER,
+      store: async (c) => {
+        if (++opened === 2) throw error();
+        return openStore(c);
+      },
+    };
+  };
+  const fsError = (code: string, path?: string) =>
+    Object.assign(new Error(`${code}: no such file or directory, open '${path}'`), { code, path });
+
+  test("inside the worktree becomes a clean error without the path", async (t) => {
+    const { config, paths } = await setup(t, { CODEGRAPH_BACKEND: "ladybug" });
+    for (const code of ["ENOENT", "ENOTDIR"]) {
+      resetFreshness();
+      const store = failingStore(() => fsError(code, join(paths[0], "src/gone.ts")));
+      const r = await callTool(config, "find_entity", { name: "one_fn", worktree: paths[0] }, store);
+      assert.deepEqual(r, { content: [{ type: "text", text: changed }], isError: true }, code);
+    }
+  });
+
+  test("about another path, or on the configured root, stays as it is", async (t) => {
+    const { config, paths, root } = await setup(t, { CODEGRAPH_BACKEND: "ladybug" });
+    const cases: [string | undefined, Error][] = [
+      [paths[0], fsError("ENOENT", join(root, "src/gone.ts"))],
+      [paths[0], fsError("ENOENT", `${paths[0]}-sibling/x`)],
+      [paths[0], fsError("ENOENT", "git")],
+      [paths[0], fsError("ENOENT")],
+      [paths[0], fsError("EACCES", join(paths[0], "x"))],
+      [undefined, fsError("ENOENT", join(root, "src/gone.ts"))],
+    ];
+    for (const [worktree, error] of cases) {
+      resetFreshness();
+      const r = await callTool(
+        config,
+        "find_entity",
+        { name: "one_fn", ...(worktree ? { worktree } : {}) },
+        failingStore(() => error),
+      );
+      assert.equal(r.content[0].text, `Error: ${error.message}`);
+    }
+  });
+});
+
 test("a base index takes its lock before creating the worktree's folder", async (t) => {
   const { paths, config, git } = await setup(t);
   const at = locationOf(config, paths[0]);
@@ -501,7 +553,8 @@ describe("git children per call", () => {
       const linked = server === "linked worktree";
       const root = linked ? paths[0] : repo.root;
       const other = paths[1];
-      const { call } = await connect(t, configFor(root, repo.home));
+      // A frozen clock keeps the first check of each root trusted, however slow the machine.
+      const { call } = await connect(t, configFor(root, repo.home), undefined, () => 1000);
       await call(LIST, A);
       await call(LIST, { ...A, worktree: other });
       const shim = gitShim(t);

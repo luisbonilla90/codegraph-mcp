@@ -169,7 +169,7 @@ const CALL_FILES = {
 };
 
 /** The server trusts a freshness check for this long (CHECK_INTERVAL_MS). */
-const FRESHNESS_MS = 2000;
+const FRESHNESS_MS = 250;
 
 test("dist is built", () => {
   assert.ok(existsSync(DIST), "run `npm run build` (npm test does it)");
@@ -232,7 +232,7 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
       },
     ]);
     assert.deepEqual(await answer("list_file_entities", { path: ".hidden/secret.py" }), {
-      content: [{ type: "text", text: "File not found: .hidden/secret.py" }],
+      content: [{ type: "text", text: "Not indexed: .hidden/secret.py (excluded directory)" }],
       isError: true,
     });
 

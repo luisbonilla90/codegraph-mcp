@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import { leaseStore } from "../access/graph-store/stores.ts";
 import {
   listWorktreeIndexes,
@@ -120,19 +120,33 @@ async function cleanUp(config: Config, look: Selection["list"]): Promise<void> {
   }
 }
 
+/** Whether `error` says that a file or folder of `root` is not where it was. */
+function isMissingUnder(root: string, error: unknown): boolean {
+  const { code, path } = Object(error) as NodeJS.ErrnoException;
+  if ((code !== "ENOENT" && code !== "ENOTDIR") || typeof path !== "string" || !isAbsolute(path)) return false;
+  const rel = relative(root, path);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 /**
  * Runs `fn` on a worktree and checks it is still there afterwards: when it was removed during the call,
  * whatever `fn` returned or threw (a partial answer, a raw file error) is replaced by a WorktreeError.
+ * So is a raw error about a file of the worktree that changed under the call.
  */
 async function whileCheckedOut<T>(root: string, fn: () => Promise<T>): Promise<T> {
   const assertKept = () => {
-    if (!isCheckedOut(root)) throw new WorktreeError("Invalid worktree: it was removed while being examined");
+    if (!isCheckedOut(root)) {
+      throw new WorktreeError("Invalid worktree: it was removed while being examined", "worktree-removed");
+    }
   };
   let result: T;
   try {
     result = await fn();
   } catch (error) {
     assertKept();
+    if (isMissingUnder(root, error)) {
+      throw new WorktreeError("the worktree changed while being examined; retry", "worktree-changed");
+    }
     throw error;
   }
   assertKept();

@@ -310,6 +310,27 @@ export function storeContract(b: Backend): void {
       assert.deepEqual(await g.fileNode(repoId, "nope.ts"), []);
     });
 
+    test("entitiesIn: the entities of the files, without file or folder nodes, in a stable order", async () => {
+      const rows = await g.entitiesIn(repoId, ["src/core/util.ts", "src/core/shape.ts"]);
+      assert.deepEqual(
+        rows.map((e) => `${e.file}:${e.start}:${e.qname}:${e.exported ?? false}`),
+        [
+          "src/core/shape.ts:0:Shape:true",
+          "src/core/shape.ts:0:Shape.area:false",
+          "src/core/shape.ts:0:Shape.describe:false",
+          "src/core/shape.ts:1:Square:true",
+          "src/core/shape.ts:1:Square.area:false",
+          "src/core/util.ts:0:util:true",
+        ],
+      );
+      assert.equal(rows.at(-1)?.cc, 2);
+      assert.deepEqual(await g.entitiesIn(repoId, ["src/core", "nope.ts"]), []);
+      assert.deepEqual(await g.entitiesIn(repoId, []), []);
+      assert.deepEqual(await g.entitiesIn(`${repoId}-other`, ["src/core/util.ts"]), []);
+      const whole = await estimateChange(g, repoId, [{ path: "src/core/util.ts" }]);
+      assert.deepEqual([whole.signals.maxCyclomatic, whole.signals.exportedTargets], [2, 1]);
+    });
+
     test("not found targets are tool errors", async () => {
       await assert.rejects(impact(g, repoId, [{ path: "nope.ts" }]), /File not found: nope.ts/);
       await assert.rejects(impact(g, repoId, [{ path: "src/core/util.ts", name: "nope" }]), /Entity not found/);

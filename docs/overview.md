@@ -20,7 +20,7 @@ source files + git history  ->  JSON index  ->  LadybugDB graph  ->  MCP tools  
 2. **Graph.** The index, plus git churn and co-change data, is loaded into LadybugDB, an embedded graph database (the
    maintained fork of Kùzu). It runs inside the server process, with one file per repository and no separate server.
 3. **Queries.** The agent calls MCP tools over stdio. Before a query, the server checks whether files or `HEAD` changed
-   and re-indexes only if they did.
+   and re-indexes only if they did. A successful check is reused for 250 ms; `diff_vs_base` always checks.
 
 The JSON index is the source of truth. The graph is always rebuilt from it, so deleting the graph loses nothing.
 
@@ -59,9 +59,16 @@ Source code is not part of them.
 
 ## Limits
 
-- Calls through untyped values or into libraries are not in the graph: read "no dependents" as "none found".
-- Python calls such as `x.m()` or `self.a.m()` are resolved only when the code states the class of the receiver
-  (annotation, constructor or `with`); otherwise they stay unresolved.
+- A method call on a value of unknown type (`gate.authorize()` on a parameter), in JS/TS and Python, is inferred by
+  method name as a `MAY_CALL` link, which may be wrong. These links show up in `impact` (as `possibleCallers`, which
+  `estimate_change` counts), `list_entity_relationships` (as `MayCall`) and `cypher_read`. The dependents that `impact`
+  lists, `tests_for`, `dependencies` and `diff_vs_base` do not follow them.
+- There is no such link for a standard method name of the language, for a name that more than 8 repository methods
+  share, or for a plain call such as `callback()` on a parameter. Read "no dependents" as "none found".
+- Calls into libraries are not in the graph. A library object that is not recognized as one can still get a
+  `MAY_CALL` link to a repository method with the same name.
+- Python calls on an object, such as `x.m()` or `self.a.m()`, are `Call` links only when the code states the class of
+  the receiver (annotation, constructor or `with`).
 - The S/M/L/XL size of `estimate_change` is a heuristic and is not calibrated; rely on the signals next to it.
 - `diff_vs_base` detects entities modified in place from hashes of their tokens. Changes outside any entity (imports,
   top-level constants) and comment-only edits show only as a modified file; an entity moved to another file is removed + added.

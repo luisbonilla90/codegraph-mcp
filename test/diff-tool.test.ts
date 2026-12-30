@@ -471,6 +471,27 @@ describe("diff_vs_base tool", () => {
     assert.match(await message({ base: "main" }), /share no history/);
   });
 
+  test("a base without common history is skipped: base.skipped and a note naming both", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("branch", "-m", "main", "master");
+    repo.git("checkout", "-q", "--orphan", "island");
+    repo.git("update-ref", "refs/remotes/origin/main", repo.commit("island"));
+    repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    repo.git("checkout", "-q", "-f", "master");
+    const r = await diffVsBase(config, {}, deps);
+    assert.deepEqual([r.base.ref, r.base.skipped], ["master", ["origin/main"]]);
+    assert.equal(
+      r.notes[0],
+      "Compared with 'master': HEAD shares no history with 'origin/main' (skipped). Pass base or set CODEGRAPH_BASE_BRANCH to compare with another.",
+    );
+    await assert.rejects(diffVsBase(config, { base: "origin/main" }, deps), /'origin\/main' share no history/);
+  });
+
+  test("a base that needed no fallback has no skipped field", async (t) => {
+    const { config, deps } = setup(t);
+    assert.equal("skipped" in (await diffVsBase(config, {}, deps)).base, false);
+  });
+
   test("outside a git repository", async (t) => {
     const { config, deps } = setup(t);
     const plain = tempDir(t, "codegraph-plain-");
