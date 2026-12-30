@@ -274,7 +274,7 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
       { file: "src/app.ts", entities: ["main (d2)"], minDistance: 2 },
       { file: "test/app.test.ts", entities: ["checkMain (d3)"], minDistance: 3 },
     ]);
-    assert.deepEqual(impact.tests, ["test/app.test.ts", "test/math.test.ts"]);
+    assert.deepEqual(impact.tests, ["test/math.test.ts", "test/app.test.ts"]);
 
     const dependencies = await query("dependencies", { path: "src/app.ts", name: "main" });
     assert.deepEqual(dependencies.byFile, [{ file: math, entities: ["double", "add (d2)"], minDistance: 1 }]);
@@ -285,11 +285,12 @@ describe("stdio server (dist/index.js)", { concurrency: true }, () => {
     assert.equal(estimate.signals.directDependents, 1);
     assert.equal(estimate.signals.transitiveDependents, 2);
     assert.equal(estimate.signals.commits180d, 1);
-    assert.deepEqual(estimate.testsToRun, ["test/app.test.ts", "test/math.test.ts"]);
+    // Closest first: math.test.ts calls double itself.
+    assert.deepEqual(estimate.testsToRun, ["test/math.test.ts", "test/app.test.ts"]);
 
     // Both tests reach the file; nothing calls `unused`, so only the direct importer is listed for it.
-    assert.deepEqual(await query("tests_for", { path: math }), ["test/app.test.ts", "test/math.test.ts"]);
-    assert.deepEqual(await query("tests_for", { path: math, name: "unused" }), ["test/math.test.ts"]);
+    assert.deepEqual((await query("tests_for", { path: math })).tests, ["test/math.test.ts", "test/app.test.ts"]);
+    assert.deepEqual((await query("tests_for", { path: math, name: "unused" })).tests, ["test/math.test.ts"]);
 
     const rows = await query("cypher_read", {
       query:

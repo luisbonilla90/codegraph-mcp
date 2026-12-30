@@ -2,6 +2,12 @@
 
 ## 0.4.0
 
+- **Breaking:** `tests_for` answers `{ tests, total, truncated }` instead of a list; read `.tests`.
+- Test lists are no longer cut silently: tests are searched over the whole call graph (not only up to `depth`), listed
+  closest first, capped at 200 instead of 60, and `impact`, `estimate_change` and `diff_vs_base` add `testsTotal` and
+  `testsTruncated`. In `diff_vs_base` a cut also sets `truncated`.
+- `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
+- `estimate_change` says `no test found before the search limit`, and does not score it, when the search for tests was cut.
 - Fix: queries no longer answer from an outdated graph after a failed re-index or an edit: a freshness check is now
   reused only after a success, for 250 ms (was 2 s) counted from when the files were read.
   A re-index that failed or was killed, and `--index-only`, are followed by a new re-index, also when the files are

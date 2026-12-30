@@ -15,10 +15,12 @@ import type {
 import {
   LIST_CAP,
   MAX_VISITED,
+  TEST_CAP,
   cypherRead,
   estimateChange,
   findEntity,
   impact,
+  testsFor,
 } from "../src/engines/analysis/queries.ts";
 
 /** Reader answering from a script: dependents of the target, importers, history, coupling. */
@@ -221,7 +223,8 @@ describe("test lists", () => {
     }
     const g = new Chain({ target, dependents: [helper, dep(2, "test", true)] });
     const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "f" }]);
-    assert.deepEqual(r.tests, ["a.test.ts", "test/t2.ts"]);
+    // t2 is a direct dependent; a.test.ts is two import hops past the helper.
+    assert.deepEqual(r.tests, ["test/t2.ts", "a.test.ts"]);
     assert.equal(r.summary.testFiles, 2);
   });
 
@@ -239,6 +242,191 @@ describe("test lists", () => {
     const g = new Imports({ target, dependents: [conftest, used] });
     const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "f" }]);
     assert.deepEqual(r.tests, ["tests/conftest.py", "tests/test_a.py"]);
+  });
+});
+
+describe("complete test lists", () => {
+  const TARGET = [{ path: "src/core/a.ts", name: "f" }];
+  type Importer = { file: string; isTest: boolean; testEntry: boolean };
+
+  /** Reader over a call graph given as `id -> direct dependents` (the target is "t"). */
+  class Layered extends ScriptedReader {
+    edges: Record<string, EntityRow[]>;
+    imports: Record<string, Importer[]>;
+    asked: string[] = [];
+    constructor(edges: Record<string, EntityRow[]>, imports: Record<string, Importer[]> = {}) {
+      super({ target, dependents: [] });
+      this.edges = edges;
+      this.imports = imports;
+    }
+    async neighbors(_r: string, ids: string[], _d: Direction, maxRows: number): Promise<Neighbor[]> {
+      return ids.flatMap((id) => (this.edges[id] ?? []).map((n) => ({ ...n, via: "CALLS" }))).slice(0, maxRows);
+    }
+    async possibleCallers(_r: string, ids: string[]) {
+      this.asked = ids;
+      return [];
+    }
+    async importersOf(_r: string, files: string[]) {
+      return files.flatMap((f) => this.imports[f] ?? []);
+    }
+  }
+
+  const node = (id: string, file: string, isTest = false): EntityRow => ({
+    id,
+    kind: "Function",
+    file,
+    qname: id,
+    module: file.split("/")[0],
+    isTest,
+    testEntry: isTest,
+  });
+  const prod = (i: number) => node(`p${i}`, `src/p${i}.ts`);
+  const spec = (i: number | string) => node(`s${i}`, `test/s${i}.test.ts`, true);
+  const specs = (n: number) => Array.from({ length: n }, (_, i) => spec(String(i).padStart(3, "0")));
+  /** t <- p1 <- ... <- p{n} <- last */
+  const chain = (n: number, last: EntityRow[]) => {
+    const ids = ["t", ...Array.from({ length: n }, (_, i) => `p${i + 1}`)];
+    return Object.fromEntries(ids.map((id, i) => [id, i < n ? [prod(i + 1)] : last]));
+  };
+  const all = async (g: GraphReader, depth?: number) => ({
+    impact: await impact(g, "r", TARGET, depth),
+    estimate: await estimateChange(g, "r", TARGET, depth),
+    testsFor: await testsFor(g, "r", TARGET),
+  });
+
+  test("75 tests are all listed", async () => {
+    const r = await all(new Layered({ t: specs(75) }));
+    assert.equal(r.impact.tests.length, 75);
+    assert.deepEqual([r.impact.testsTotal, r.impact.testsTruncated, r.impact.summary.testFiles], [75, false, 75]);
+    assert.deepEqual([r.estimate.testsToRun.length, r.estimate.testsTotal, r.estimate.testsTruncated], [75, 75, false]);
+    assert.deepEqual([r.testsFor.tests.length, r.testsFor.total, r.testsFor.truncated], [75, 75, false]);
+  });
+
+  test("201 tests: 200 are listed, with the total and the cut mark", async () => {
+    const r = await all(new Layered({ t: specs(TEST_CAP + 1) }));
+    assert.equal(TEST_CAP, 200);
+    assert.deepEqual([r.impact.tests.length, r.impact.testsTotal, r.impact.testsTruncated], [200, 201, true]);
+    assert.equal(r.impact.summary.truncated, false);
+    assert.deepEqual(
+      [r.estimate.testsToRun.length, r.estimate.testsTotal, r.estimate.testsTruncated],
+      [200, 201, true],
+    );
+    assert.deepEqual([r.testsFor.tests.length, r.testsFor.total, r.testsFor.truncated], [200, 201, true]);
+    const exact = await testsFor(new Layered({ t: specs(TEST_CAP) }), "r", TARGET);
+    assert.deepEqual([exact.total, exact.truncated], [200, false]);
+  });
+
+  test("closest tests first, then by path in code-unit order; a cut drops the farthest", async () => {
+    const near = [spec("b"), spec("a"), spec("B")];
+    const r = await testsFor(new Layered({ t: [prod(1), ...near], p1: [spec("0")] }), "r", TARGET);
+    assert.deepEqual(r.tests, ["test/sB.test.ts", "test/sa.test.ts", "test/sb.test.ts", "test/s0.test.ts"]);
+    const cut = await testsFor(new Layered({ t: [prod(1), ...specs(TEST_CAP)], p1: [spec("-far")] }), "r", TARGET);
+    assert.equal(cut.tests.includes("test/s-far.test.ts"), false);
+    assert.deepEqual([cut.total, cut.truncated], [201, true]);
+  });
+
+  test("direct importers count as distance 1; an entry replacing a helper adds its import hops", async () => {
+    const helper = { ...node("h", "test/h.ts", true), testEntry: false };
+    const entry = (file: string) => ({ file, isTest: true, testEntry: true });
+    const g = new Layered(
+      { t: [prod(1), helper], p1: [spec("a")] },
+      {
+        "test/h.ts": [{ file: "test/h2.ts", isTest: true, testEntry: false }, entry("test/one-hop.test.ts")],
+        "test/h2.ts": [entry("test/two-hops.test.ts"), entry("test/imports.test.ts")],
+        "src/core/a.ts": [entry("test/imports.test.ts")],
+      },
+    );
+    // imports.test.ts: 1 as an importer (not 3 through the helpers); s0 and one-hop: 2; two-hops: 3.
+    assert.deepEqual((await testsFor(g, "r", TARGET)).tests, [
+      "test/imports.test.ts",
+      "test/one-hop.test.ts",
+      "test/sa.test.ts",
+      "test/two-hops.test.ts",
+    ]);
+  });
+
+  test("tests are searched past depth; dependents and possible callers stay within it", async () => {
+    const g = new Layered(chain(7, [spec("end")]));
+    const r = await impact(g, "r", TARGET, 3);
+    assert.deepEqual(r.tests, ["test/send.test.ts"]);
+    assert.deepEqual([r.summary.depthLimited, r.summary.truncated, r.testsTruncated], [true, false, false]);
+    assert.deepEqual([r.summary.directDependents, r.summary.transitiveDependents, r.summary.files], [1, 3, 3]);
+    assert.deepEqual(
+      r.byFile.map((f) => f.file),
+      ["src/p1.ts", "src/p2.ts", "src/p3.ts"],
+    );
+    assert.deepEqual(r.summary.modules, ["src"]);
+    assert.deepEqual(g.asked, ["t", "p1", "p2", "p3"]);
+    assert.deepEqual((await testsFor(g, "r", TARGET)).tests, ["test/send.test.ts"]);
+    assert.deepEqual((await estimateChange(g, "r", TARGET)).testsToRun, ["test/send.test.ts"]);
+  });
+
+  test("depthLimited only when a dependent exists beyond depth", async () => {
+    const exact = new Layered(chain(2, [prod(3)]));
+    assert.equal((await impact(exact, "r", TARGET, 3)).summary.depthLimited, false);
+    assert.equal((await impact(exact, "r", TARGET, 2)).summary.depthLimited, true);
+    // A cycle back to an earlier node is not a dependent beyond depth.
+    const cycle = new Layered({ t: [prod(1)], p1: [prod(1)] });
+    assert.equal((await impact(cycle, "r", TARGET, 1)).summary.depthLimited, false);
+    // Nor is the File node of the target's own file.
+    const own = new Layered({ t: [prod(1)], p1: [{ ...node("own", target.file), kind: "File" }] });
+    assert.equal((await impact(own, "r", TARGET, 1)).summary.depthLimited, false);
+  });
+
+  const noTest = "no test reaches the targets";
+  const cutReason = "no test found before the search limit";
+  const many = (n: number) => Array.from({ length: n }, (_, i) => prod(i + 10));
+
+  test("a graph over MAX_VISITED never claims that no test reaches the targets", async () => {
+    // Cut within depth.
+    const near = await all(new Layered({ t: many(MAX_VISITED) }));
+    assert.deepEqual([near.impact.summary.truncated, near.impact.testsTruncated], [true, true]);
+    assert.equal(near.impact.summary.depthLimited, false);
+    assert.equal(near.testsFor.truncated, true);
+    // Cut beyond depth: what impact reports about dependents is complete, the search for tests is not.
+    const edges = { t: [prod(1)], p1: many(MAX_VISITED) };
+    const far = await all(new Layered(edges), 1);
+    assert.deepEqual(
+      [far.impact.summary.truncated, far.impact.summary.depthLimited, far.impact.testsTruncated],
+      [false, true, true],
+    );
+    assert.equal(far.impact.summary.transitiveDependents, 1);
+    assert.deepEqual([far.estimate.signals.truncated, far.estimate.testsTruncated], [false, true]);
+    for (const r of [near, far]) {
+      assert.ok(r.estimate.reasons.includes(cutReason));
+      assert.ok(!r.estimate.reasons.includes(noTest));
+    }
+    // The limit is not scored: the same dependents without the cut and with a test score the same.
+    const tested = await estimateChange(new Layered({ t: [prod(1)], p1: [spec(1)] }), "r", TARGET, 1);
+    assert.equal(far.estimate.score, tested.score);
+  });
+
+  test("visited exactly up to MAX_VISITED with nothing left is not a cut", async () => {
+    const r = await all(new Layered({ t: many(MAX_VISITED - 1) }));
+    assert.deepEqual([r.impact.summary.truncated, r.impact.testsTruncated], [false, false]);
+    assert.ok(r.estimate.reasons.includes(noTest));
+  });
+
+  test("a node past MAX_VISITED right after depth is a real dependent beyond it", async () => {
+    const g = new Layered({ t: many(MAX_VISITED - 1), p10: [prod(1)] });
+    const r = await impact(g, "r", TARGET, 1);
+    assert.deepEqual([r.summary.truncated, r.summary.depthLimited, r.testsTruncated], [false, true, true]);
+  });
+
+  test("a full store page cuts the search for tests, at any hop and in the importers", async () => {
+    const page = <T>(n: number, row: T) => Array.from({ length: n }, () => row);
+    const hop = await impact(new Layered({ t: [prod(1)], p1: page(MAX_VISITED * 2, spec(1)) }), "r", TARGET, 1);
+    assert.deepEqual([hop.summary.truncated, hop.testsTruncated], [false, true]);
+    const entry = { file: "test/x.test.ts", isTest: true, testEntry: true };
+    const direct = await testsFor(new Layered({}, { "src/core/a.ts": page(MAX_VISITED, entry) }), "r", TARGET);
+    assert.deepEqual([direct.total, direct.truncated], [1, true]);
+    const helper = { ...node("h", "test/h.ts", true), testEntry: false };
+    const viaHelper = await testsFor(
+      new Layered({ t: [helper] }, { "test/h.ts": page(MAX_VISITED, entry) }),
+      "r",
+      TARGET,
+    );
+    assert.deepEqual([viaHelper.total, viaHelper.truncated], [1, true]);
   });
 });
 

@@ -28,7 +28,9 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   live in other modules or the target is exported, check those call sites before changing signatures.
 - **Locating code**: prefer `find_entity` over grep for symbol lookups; use `dependencies` to see what a
   function relies on before moving or rewriting it.
-- **After the change**: run the tests listed by `tests_for` / `estimate_change.testsToRun` first.
+- **After the change**: run the tests listed by `tests_for` / `estimate_change.testsToRun` first. Tests are searched
+  at any distance and listed closest first (up to 200); with `truncated` / `testsTruncated` the list is incomplete, so
+  run the whole suite before trusting it. `impact.summary.depthLimited` means there are dependents beyond `depth`.
 - **Before opening a PR (or to review a branch)**: call `diff_vs_base`; check `brokenDependents` and
   `edges.sideEffects` first, then the `entities.modified` with `change: "signature"` (call `impact` on them), then run
   `testsToRun`.
