@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { type Dirent, closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { extname, join, relative, sep } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Skipped, SourceFile } from "../../contracts/repository.ts";
 import { gitEnv } from "./git.ts";
 
@@ -70,34 +70,27 @@ export function looksMinified(path: string): boolean {
   }
 }
 
+/** NUL-separated paths from `git ls-files` in `root`; throws when git fails (e.g. outside a work tree). */
+function lsFiles(root: string, args: string[], globalArgs: string[] = []): string[] {
+  const out = execFileSync(
+    "git", // NOSONAR(S4036): the user's own git, found on PATH
+    ["-C", root, "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", ...globalArgs, "ls-files", "-z", ...args],
+    {
+      env: gitEnv(),
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    },
+  );
+  return out.toString("utf-8").split("\0").filter(Boolean);
+}
+
 /**
  * Files git considers part of the work tree under `root` (tracked + untracked, minus ignored),
  * relative to `root`. Undefined when `root` is not inside a git work tree.
  */
 export function gitListFiles(root: string): string[] | undefined {
   try {
-    const out = execFileSync(
-      "git", // NOSONAR(S4036): the user's own git, found on PATH
-      [
-        "-C",
-        root,
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "protocol.allow=never",
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-      ],
-      {
-        env: gitEnv(),
-        maxBuffer: 256 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
-    return [...new Set(out.toString("utf-8").split("\0").filter(Boolean))];
+    return [...new Set(lsFiles(root, ["--cached", "--others", "--exclude-standard"]))];
   } catch {
     return undefined;
   }
@@ -244,4 +237,56 @@ export function walkSources(root: string, useGit = true): WalkResult {
   files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   skipped.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   return { files, skipped, source: listed ? "git" : "fs" };
+}
+
+/** `path` relative to `root` ("" for the root itself); undefined when it is not inside. */
+function relativeInside(root: string, path: string): string | undefined {
+  const rel = relative(root, path);
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? undefined : toPosix(rel);
+}
+
+/** True only when git says the untracked file `rel` is ignored; false outside git. */
+function isGitIgnored(root: string, rel: string): boolean {
+  try {
+    const args = ["--others", "--ignored", "--exclude-standard", "--", rel];
+    return lsFiles(root, args, ["--literal-pathspecs"]).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The walkSources rule that leaves `path` (as a tool received it) out of the index. Undefined when no
+ * rule does (an indexable or missing file) and for anything not inside `root` both as written and after
+ * resolving links, so that nothing is revealed about the rest of the file system.
+ */
+export function whyNotIndexed(root: string, path: string): string | undefined {
+  try {
+    const rootReal = realpathSync(root);
+    const abs = resolve(rootReal, path);
+    const rel = relativeInside(rootReal, abs);
+    if (!rel || path.includes("\0")) return undefined;
+    const real = realpathSync(abs);
+    const realRel = relativeInside(rootReal, real);
+    if (realRel === undefined) return undefined;
+    const stat = statSync(real);
+    const directory = stat.isDirectory();
+    const excluded = (p: string) =>
+      p
+        .split("/")
+        .slice(0, directory ? undefined : -1)
+        .some(isExcludedDirectory);
+    if (excluded(rel) || excluded(realRel)) return "excluded directory";
+    if (directory) return "directory";
+    if (!stat.isFile()) return undefined;
+    const cls = classifyPath(rel);
+    if (cls === "not-source") return "language not supported";
+    if (isGitIgnored(rootReal, rel)) return "ignored by git";
+    if (cls === "declaration") return "declaration file";
+    if (cls === "minified") return "minified";
+    if (stat.size > MAX_FILE_BYTES) return "too large";
+    return looksMinified(real) ? "minified" : undefined;
+  } catch {
+    return undefined; // missing, unreadable or an impossible name
+  }
 }

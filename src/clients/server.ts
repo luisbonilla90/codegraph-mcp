@@ -1,7 +1,15 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { BaseError, NotFoundError, QueryError, UnsafeQueryError, WorktreeError } from "../contracts/errors.ts";
+import {
+  BaseError,
+  NotFoundError,
+  QueryError,
+  UnsafeQueryError,
+  WorktreeError,
+  codeOf,
+  withCode,
+} from "../contracts/errors.ts";
 import type { IndexStats } from "../contracts/graph.ts";
 import { type Manager, createManager, defaultServerDeps } from "../managers/codegraph-manager.ts";
 import { type RootFacts, type Selection, describeRoot, selectRoot, useRoot } from "../managers/roots.ts";
@@ -151,7 +159,7 @@ const TOOL_TABLE: ToolDef[] = [
   tool({
     name: "impact",
     description:
-      "Code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. possibleCallers are inferred by method name when the receiver type is unknown and may be wrong. Call before editing shared code.",
+      "Code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. depth limits the dependents (summary.depthLimited: there are more further out), not the search for tests (testsTotal, testsTruncated). possibleCallers are inferred by method name when the receiver type is unknown and may be wrong; possibleCallers.excluded lists targets whose name is too common or shared to infer, so no callers there proves nothing. Call before editing shared code.",
     schema: ImpactArgsSchema,
     run: async (a, { manager }) => {
       return json(await manager.impact([{ path: a.path, name: a.name }], a.depth ?? 3));
@@ -169,7 +177,7 @@ const TOOL_TABLE: ToolDef[] = [
   tool({
     name: "estimate_change",
     description:
-      "Code graph: estimate the size/risk of a change touching the given targets. Returns raw signals (dependents, files, modules crossed, exported API, complexity, test coverage, git churn, hidden co-change coupling), an uncalibrated S/M/L/XL size with reasons, and the tests to run. Call when planning a feature or bugfix.",
+      "Code graph: estimate the size/risk of a change touching the given targets. Returns raw signals (dependents, files, modules crossed, exported API, complexity, test coverage, git churn, hidden co-change coupling), an uncalibrated S/M/L/XL size with reasons, and the tests to run, searched beyond depth (testsTotal, testsTruncated: the list is incomplete). Call when planning a feature or bugfix.",
     schema: EstimateArgsSchema,
     run: async (a, { manager }) => {
       return json(await manager.estimateChange(a.targets, a.depth ?? 3));
@@ -178,7 +186,7 @@ const TOOL_TABLE: ToolDef[] = [
   tool({
     name: "tests_for",
     description:
-      "Code graph: test files that exercise an entity or file (via calls, references or imports). Use to pick which tests to run after a change.",
+      "Code graph: test files that exercise an entity or file (via calls or references at any distance, or a direct import), closest first. Returns { tests, total, truncated }; when truncated, more tests may reach it. Use to pick which tests to run after a change.",
     schema: TestsForArgsSchema,
     run: async (a, { manager }) => {
       return json(await manager.testsFor([{ path: a.path, name: a.name }]));
@@ -187,7 +195,7 @@ const TOOL_TABLE: ToolDef[] = [
   tool({
     name: "cypher_read",
     description:
-      "Code graph: run a read-only Cypher query on the embedded LadybugDB graph of this repo (writes, LOAD/COPY/INSTALL, settings and procedures other than show_tables/table_info are rejected; 10 s timeout, 200 rows). $repo is bound to this repo. Nodes: a single :CodeNode table (filter on kind: File/Function/Method/Class/Interface/Type/Enum/Folder) with properties id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, exported, fanIn, fanOut, isTest, testEntry (runnable test file), commits, churn; :CodeRepo {id, path, head}. Relationships: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, OVERRIDES, IMPORTS, CO_CHANGES {count}, MAY_CALL {count, line, candidates} (call inferred by method name, unknown receiver type; may be wrong). Python v1 caveats: no types (x.m(), self.a.m() only MAY_CALL), no re-exports via __init__, import roots are repo and src/ only. Caveats: fanIn/fanOut count only calls and references (not inheritance), are null on File nodes and fanIn includes test callers; CO_CHANGES needs git history.",
+      "Code graph: run a read-only Cypher query on the embedded LadybugDB graph of this repo (writes, LOAD/COPY/INSTALL, settings and procedures other than show_tables/table_info are rejected; 10 s timeout, 200 rows). $repo is bound to this repo. Nodes: a single :CodeNode table (filter on kind: File/Function/Method/Class/Interface/Type/Enum/Folder) with properties id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, exported, fanIn, fanOut, isTest, testEntry (runnable test file), commits, churn; :CodeRepo {id, path, head}. Relationships: CONTAINS, CALLS, REFERENCES, EXTENDS, IMPLEMENTS, OVERRIDES, IMPORTS, CO_CHANGES {count}, MAY_CALL {count, line, candidates} (call inferred by method name, unknown receiver type; may be wrong). Python v1 caveats: no type inference (x.m(), self.a.m() are CALLS only when an annotation, constructor or with states the class, else MAY_CALL), no re-exports via __init__, import roots are repo and src/ only. Caveats: fanIn/fanOut count only calls and references (not inheritance), are null on File nodes and fanIn includes test callers; CO_CHANGES needs git history.",
     schema: CypherArgsSchema,
     run: async (a, { manager, meta }) => {
       Object.assign(meta, hashQuery(a.query));
@@ -199,7 +207,7 @@ const TOOL_TABLE: ToolDef[] = [
   tool({
     name: "diff_vs_base",
     description:
-      "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch). Reports files and entities added/removed, entities changed in place (entities.modified: signature or body), entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run. Changes outside any entity (imports, top-level constants) and comment-only edits show only as a modified file; a moved entity is removed + added. The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
+      "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch; an automatic base sharing no history with HEAD is skipped, see base.skipped). Reports files and entities added/removed, entities changed in place (entities.modified: signature or body), entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run (changed tests first, then closest first; testsTotal, testsTruncated: the list is incomplete). Changes outside any entity (imports, top-level constants) and comment-only edits show only as a modified file; a moved entity is removed + added. files.outsideGraph counts files with committed changes that the graph does not cover (uncommitted ones are not counted). The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
     schema: DiffArgsSchema,
     run: async (a, { manager }) => {
       return json(await manager.diffVsBase(a));
@@ -222,7 +230,7 @@ const text = (value: string, isError = false): ToolResult =>
 
 function parse<T>(schema: z.ZodType<T>, tool: string, args: unknown): T {
   const parsed = schema.safeParse(args ?? {});
-  if (!parsed.success) throw new Error(`Invalid arguments for ${tool}: ${parsed.error}`);
+  if (!parsed.success) throw withCode("invalid-args", new Error(`Invalid arguments for ${tool}: ${parsed.error}`));
   return parsed.data;
 }
 
@@ -266,8 +274,8 @@ async function respond(config: Config, name: string, toolArgs: unknown, deps: Se
 }
 
 function hasNoChanges(diff: string): boolean {
-  const { files } = JSON.parse(diff) as { files: Record<string, { total: number }> };
-  return Object.values(files).every((f) => f.total === 0);
+  const { files } = JSON.parse(diff) as { files: Record<string, { total: number } | number> };
+  return Object.values(files).every((f) => (typeof f === "number" ? f : f.total) === 0);
 }
 
 function noticeFor(facts: RootFacts, passed: boolean, unchanged: boolean): string | undefined {
@@ -339,12 +347,13 @@ function failure(name: string, error: unknown, deps: ServerDeps, meta: ToolMeta,
     error instanceof BaseError ||
     error instanceof WorktreeError;
   const errorClass = Object(error).constructor.name;
+  const code = codeOf(error);
   const detail: LogFields =
     name === "cypher_read"
-      ? { errorClass, hash: meta.hash }
+      ? { errorClass, code, hash: meta.hash }
       : domain && !classOnly && !(error instanceof WorktreeError)
-        ? errorFields(error)
-        : { errorClass };
+        ? { code, ...errorFields(error) }
+        : { errorClass, code };
   if (error instanceof UnsafeQueryError) {
     meta.guard = "rejected";
     logEvent(deps.logger, "warn", "guard.reject", { tool: name, ...detail });

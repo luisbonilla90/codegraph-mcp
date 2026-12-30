@@ -1,14 +1,24 @@
 import { QueryError } from "../../contracts/errors.ts";
-import type { EntityRow, GraphReader, PossibleCaller, RawQueryPort, Row } from "../../contracts/store.ts";
+import type {
+  EntityRow,
+  ExcludedTarget,
+  GraphReader,
+  PossibleCaller,
+  RawQueryPort,
+  Row,
+} from "../../contracts/store.ts";
 import { byCodeUnit } from "../../utilities/compare.ts";
 
 // Domain queries behind the MCP tools, written against the GraphReader port (no query
 // dialect here). Results are compact (counts first, then capped lists) so they cost the model
-// few tokens. Traversals are breadth-first, one hop per store call, bounded by depth and node caps.
+// few tokens. Traversals are breadth-first, one hop per store call, bounded by node caps and, for what
+// is reported about dependents and dependencies, by depth. Tests are searched over the whole walk.
 
 export const MAX_DEPTH = 5;
 export const MAX_VISITED = 2000;
 export const LIST_CAP = 60;
+/** Cap of the test lists: higher than LIST_CAP, since a test left out is a test not run. */
+export const TEST_CAP = 200;
 
 function clean<T extends Row>(row: T): T {
   const out: Row = {};
@@ -41,7 +51,13 @@ export async function resolveTargets(g: GraphReader, repo: string, targets: Targ
   for (const t of targets) {
     const rows = t.name ? await g.entitiesNamed(repo, t.path, t.name) : await g.fileNode(repo, t.path);
     if (rows.length === 0) {
-      throw new QueryError(t.name ? `Entity not found: ${t.name} in ${t.path}` : `File not found: ${t.path}`);
+      if (!t.name) throw new QueryError(`File not found: ${t.path}`, "file-not-found", t.path);
+      const indexed = (await g.fileNode(repo, t.path)).length > 0;
+      throw new QueryError(
+        `Entity not found: ${t.name} in ${t.path}`,
+        "entity-not-found",
+        indexed ? undefined : t.path,
+      );
     }
     out.push(...rows.map(clean));
   }
@@ -58,70 +74,94 @@ async function seedIds(g: GraphReader, repo: string, targets: EntityRow[]): Prom
 
 type Reached = EntityRow & { distance: number; via: string };
 
+/**
+ * Walks up to `depth` hops, or until the graph or MAX_VISITED is exhausted. `cutAt` is the first hop
+ * left incomplete (Infinity when none was); `dropped` is the node that did not fit under MAX_VISITED.
+ */
 async function bfs(
   g: GraphReader,
   repo: string,
   seeds: string[],
   direction: "in" | "out",
-  depth: number,
-): Promise<{ reached: Reached[]; truncated: boolean }> {
+  depth = Number.POSITIVE_INFINITY,
+): Promise<{ reached: Reached[]; cutAt: number; dropped?: Reached }> {
   const visited = new Set(seeds);
   const reached: Reached[] = [];
   let frontier = seeds;
-  let truncated = false;
+  let cutAt = Number.POSITIVE_INFINITY;
+  let dropped: Reached | undefined;
   // Dependents ("in"): whoever calls/references/extends t, plus the base method t overrides
   // (its callers may dispatch to t). Dependencies ("out"): what t uses, plus overrides of t.
-  for (let d = 1; d <= depth && frontier.length > 0; d++) {
+  for (let d = 1; d <= depth && frontier.length > 0 && !dropped; d++) {
     const page = MAX_VISITED * 2;
     const rows = await g.neighbors(repo, frontier, direction, page);
-    if (rows.length >= page) truncated = true; // the store capped this hop
+    if (rows.length >= page) cutAt = Math.min(cutAt, d); // the store capped this hop
     const next: string[] = [];
     for (const r of rows) {
       if (visited.has(r.id)) continue;
+      const found: Reached = clean({ ...r, distance: d });
       if (visited.size >= MAX_VISITED) {
-        truncated = true;
+        dropped = found;
+        cutAt = Math.min(cutAt, d);
         break;
       }
       visited.add(r.id);
       next.push(r.id);
-      reached.push(clean({ ...r, distance: d }));
+      reached.push(found);
     }
     frontier = next;
   }
-  return { reached, truncated };
+  return { reached, cutAt, dropped };
 }
 
 const TEST_EXPAND_DEPTH = 3;
 
+/** Keeps the shortest distance seen for `file`. */
+function nearest(files: Map<string, number>, file: string, distance: number): void {
+  files.set(file, Math.min(distance, files.get(file) ?? distance));
+}
+
 /**
- * Only runnable tests: each reached helper/fixture (isTest, not an entry) becomes the entries that import it,
- * up to TEST_EXPAND_DEPTH hops. A helper no entry imports (pytest `conftest.py`, Jest setup files) is kept
- * as is: under-reporting tests is worse than over-reporting them.
+ * Only runnable tests, each with its distance: a reached helper/fixture (isTest, not an entry) becomes the
+ * entries that import it, up to TEST_EXPAND_DEPTH hops, at the helper's distance plus the import hops.
+ * A helper no entry imports (pytest `conftest.py`, Jest setup files) is kept as is: under-reporting tests
+ * is worse than over-reporting them.
  */
-async function testEntries(g: GraphReader, repo: string, reached: Map<string, boolean>): Promise<Set<string>> {
-  const out = new Set<string>();
-  for (const [file, entry] of reached) {
-    if (entry) {
-      out.add(file);
-      continue;
-    }
+async function testEntries(
+  g: GraphReader,
+  repo: string,
+  reached: { file: string; testEntry: boolean; distance: number }[],
+): Promise<{ tests: Map<string, number>; cut: boolean }> {
+  const tests = new Map<string, number>();
+  const helpers = new Map<string, number>();
+  let cut = false;
+  for (const r of reached) nearest(r.testEntry ? tests : helpers, r.file, r.distance);
+  for (const [file, distance] of helpers) {
     const entries = await entriesImporting(g, repo, file);
-    if (entries.size === 0) out.add(file);
-    for (const e of entries) out.add(e);
+    cut ||= entries.cut;
+    if (entries.found.size === 0) nearest(tests, file, distance);
+    for (const [entry, hops] of entries.found) nearest(tests, entry, distance + hops);
   }
-  return out;
+  return { tests, cut };
 }
 
 /** Test entries that import `helper` through test files only, up to TEST_EXPAND_DEPTH hops. */
-async function entriesImporting(g: GraphReader, repo: string, helper: string): Promise<Set<string>> {
-  const found = new Set<string>();
+async function entriesImporting(
+  g: GraphReader,
+  repo: string,
+  helper: string,
+): Promise<{ found: Map<string, number>; cut: boolean }> {
+  const found = new Map<string, number>();
   const seen = new Set([helper]);
   let frontier = [helper];
+  let cut = false;
   for (let d = 1; d <= TEST_EXPAND_DEPTH && frontier.length > 0; d++) {
     const next: string[] = [];
-    for (const r of await g.importersOf(repo, frontier, MAX_VISITED)) {
+    const rows = await g.importersOf(repo, frontier, MAX_VISITED);
+    cut ||= rows.length >= MAX_VISITED;
+    for (const r of rows) {
       if (!r.isTest) continue;
-      if (r.testEntry) found.add(r.file);
+      if (r.testEntry) nearest(found, r.file, d);
       else if (!seen.has(r.file)) {
         seen.add(r.file);
         next.push(r.file);
@@ -129,7 +169,7 @@ async function entriesImporting(g: GraphReader, repo: string, helper: string): P
     }
     frontier = next;
   }
-  return found;
+  return { found, cut };
 }
 
 /** Files that import any of `files`, transitively up to `depth`. */
@@ -138,22 +178,24 @@ async function importers(
   repo: string,
   files: string[],
   depth: number,
-): Promise<{ file: string; distance: number; isTest: boolean; testEntry: boolean }[]> {
+): Promise<{ found: { file: string; distance: number; isTest: boolean; testEntry: boolean }[]; cut: boolean }> {
   const seen = new Set(files);
-  const out: { file: string; distance: number; isTest: boolean; testEntry: boolean }[] = [];
+  const found: { file: string; distance: number; isTest: boolean; testEntry: boolean }[] = [];
   let frontier = files;
+  let cut = false;
   for (let d = 1; d <= depth && frontier.length > 0; d++) {
     const rows = await g.importersOf(repo, frontier, MAX_VISITED);
+    cut ||= rows.length >= MAX_VISITED;
     const next: string[] = [];
     for (const r of rows) {
       if (seen.has(r.file)) continue;
       seen.add(r.file);
       next.push(r.file);
-      out.push({ ...r, distance: d });
+      found.push({ ...r, distance: d });
     }
     frontier = next;
   }
-  return out;
+  return { found, cut };
 }
 
 function groupByFile(rows: Reached[]): { file: string; entities: string[]; minDistance: number }[] {
@@ -177,7 +219,13 @@ export type PossibleCallerItem = {
   isTest?: boolean;
 };
 
-export type PossibleCallers = { total: number; truncated: boolean; items: PossibleCallerItem[] };
+export type PossibleCallers = {
+  total: number;
+  truncated: boolean;
+  items: PossibleCallerItem[];
+  /** Targets the inference skipped: callers of these cannot show up above. Absent when there are none. */
+  excluded?: { total: number; truncated: boolean; items: ExcludedTarget[] };
+};
 
 type CallSite = { row: PossibleCaller; calls: Set<string>; reachesTarget: boolean };
 
@@ -233,7 +281,13 @@ async function possibleCallers(
   const unknown = rows.filter((r) => !known.has(r.id));
   const found = callSites(unknown, new Set(seeds)).sort(bySite);
   const items = found.slice(0, LIST_CAP).map(callerItem);
-  return { total: found.length, truncated: found.length > LIST_CAP || rows.length >= page, items };
+  const result = { total: found.length, truncated: found.length > LIST_CAP || rows.length >= page, items };
+  const excluded = (await g.excludedFromInference(repo, seeds)).sort(
+    (a, b) => byCodeUnit(a.file, b.file) || byCodeUnit(a.name, b.name),
+  );
+  if (excluded.length === 0) return result;
+  const total = excluded.length;
+  return { ...result, excluded: { total, truncated: total > LIST_CAP, items: excluded.slice(0, LIST_CAP) } };
 }
 
 export type ImpactResult = {
@@ -246,30 +300,55 @@ export type ImpactResult = {
     /** Files importing a target file without a resolved call/reference to it. */
     importerFiles: number;
     testFiles: number;
+    /** The walk within `depth` was cut: dependents may be missing. */
     truncated: boolean;
+    /** There are dependents beyond `depth`. */
+    depthLimited: boolean;
   };
   byFile: { file: string; entities: string[]; minDistance: number }[];
   importerFiles: string[];
+  /** Tests found at any distance, closest first, then by path. */
   tests: string[];
+  testsTotal: number;
+  /** Over the cap, or the search was cut (then `testsTotal` counts only the tests found). */
+  testsTruncated: boolean;
   possibleCallers: PossibleCallers;
 };
 
-/** Who depends on the targets: callers/referrers/subclasses (transitive) plus files importing them. */
-export async function impact(g: GraphReader, repo: string, targets: Target[], depth = 3): Promise<ImpactResult> {
+/**
+ * `impact` before its lists are capped (`testsTruncated` only says the search was cut), plus the files
+ * linked to the targets in code: the targets, dependents, importers and every test or helper found.
+ */
+async function analyze(
+  g: GraphReader,
+  repo: string,
+  targets: Target[],
+  depth: number,
+): Promise<{ full: ImpactResult; linked: Set<string> }> {
   const d = Math.max(1, Math.min(MAX_DEPTH, Math.trunc(depth)));
   const resolved = await resolveTargets(g, repo, targets);
   const seeds = await seedIds(g, repo, resolved);
-  const { reached, truncated } = await bfs(g, repo, seeds, "in", d);
+  const walk = await bfs(g, repo, seeds, "in");
+  const within = walk.reached.filter((r) => r.distance <= d);
+  const truncated = walk.cutAt <= d;
   const targetFiles = [...new Set(resolved.map((t) => t.file))];
   // Direct importers only: real use further out is already found through calls/references;
   // following imports transitively drags in most of the module graph.
-  const imp = await importers(g, repo, targetFiles, 1);
-  const dependents = reached.filter((r) => !targetFiles.includes(r.file) || r.kind !== "File");
+  const { found: imp, cut: importersCut } = await importers(g, repo, targetFiles, 1);
+  const isDependent = (r: Reached) => !targetFiles.includes(r.file) || r.kind !== "File";
+  const allDependents = walk.reached.filter(isDependent);
+  const dependents = allDependents.filter((r) => r.distance <= d);
+  // After a cut within `depth` the distances further out prove nothing.
+  const depthLimited =
+    !truncated && (allDependents.length > dependents.length || Boolean(walk.dropped && isDependent(walk.dropped)));
   const fileSet = new Set(dependents.map((r) => r.file).filter((f) => !targetFiles.includes(f)));
-  const reachedTests = new Map<string, boolean>();
-  for (const r of dependents) if (r.isTest) reachedTests.set(r.file, Boolean(r.testEntry));
-  for (const i of imp) if (i.isTest) reachedTests.set(i.file, i.testEntry);
-  const tests = await testEntries(g, repo, reachedTests);
+  const reachedTests = [
+    ...allDependents.filter((r) => r.isTest).map((r) => ({ ...r, testEntry: Boolean(r.testEntry) })),
+    ...imp.filter((i) => i.isTest),
+  ];
+  const { tests, cut: helpersCut } = await testEntries(g, repo, reachedTests);
+  const sortedTests = [...tests].sort((a, b) => a[1] - b[1] || byCodeUnit(a[0], b[0])).map(([file]) => file);
+  const searchCut = walk.cutAt !== Number.POSITIVE_INFINITY || importersCut || helpersCut;
   // Tests are reported separately; they do not make a change "cross-module".
   const modules = [
     ...new Set(
@@ -281,7 +360,14 @@ export async function impact(g: GraphReader, repo: string, targets: Target[], de
   ].sort(byCodeUnit);
   const byFile = groupByFile(dependents);
   const importOnly = imp.filter((i) => !fileSet.has(i.file)).map((i) => i.file);
-  return {
+  const linked = new Set([
+    ...targetFiles,
+    ...fileSet,
+    ...importOnly,
+    ...reachedTests.map((t) => t.file),
+    ...tests.keys(),
+  ]);
+  const full: ImpactResult = {
     targets: sortRows(resolved),
     summary: {
       directDependents: dependents.filter((r) => r.distance === 1).length,
@@ -291,12 +377,40 @@ export async function impact(g: GraphReader, repo: string, targets: Target[], de
       importerFiles: importOnly.length,
       testFiles: tests.size,
       truncated,
+      depthLimited,
     },
-    byFile: byFile.slice(0, LIST_CAP),
-    importerFiles: importOnly.slice(0, LIST_CAP),
-    tests: [...tests].sort(byCodeUnit).slice(0, LIST_CAP),
-    possibleCallers: await possibleCallers(g, repo, seeds, reached),
+    byFile,
+    importerFiles: importOnly,
+    tests: sortedTests,
+    testsTotal: tests.size,
+    testsTruncated: searchCut,
+    possibleCallers: await possibleCallers(g, repo, seeds, within),
   };
+  return { full, linked };
+}
+
+function cap(full: ImpactResult, testCap: number): ImpactResult {
+  return {
+    ...full,
+    byFile: full.byFile.slice(0, LIST_CAP),
+    importerFiles: full.importerFiles.slice(0, LIST_CAP),
+    tests: full.tests.slice(0, testCap),
+    testsTruncated: full.testsTruncated || full.testsTotal > testCap,
+  };
+}
+
+/**
+ * Who depends on the targets: callers/referrers/subclasses (transitive) plus files importing them.
+ * `depth` limits what is said about dependents, not the search for tests.
+ */
+export async function impact(
+  g: GraphReader,
+  repo: string,
+  targets: Target[],
+  depth = 3,
+  testCap = TEST_CAP,
+): Promise<ImpactResult> {
+  return cap((await analyze(g, repo, targets, depth)).full, testCap);
 }
 
 export type DependenciesResult = {
@@ -317,7 +431,7 @@ export async function dependencies(
   const d = Math.max(1, Math.min(MAX_DEPTH, Math.trunc(depth)));
   const resolved = await resolveTargets(g, repo, targets);
   const seeds = await seedIds(g, repo, resolved);
-  const { reached, truncated } = await bfs(g, repo, seeds, "out", d);
+  const { reached, cutAt } = await bfs(g, repo, seeds, "out", d);
   const targetFiles = [...new Set(resolved.map((t) => t.file))];
   const imports = await g.importsOf(repo, targetFiles);
   const external = await g.externalPackages(repo, targetFiles);
@@ -328,7 +442,7 @@ export async function dependencies(
       direct: reached.filter((r) => r.distance === 1).length,
       transitive: reached.length,
       files: new Set(reached.map((r) => r.file)).size,
-      truncated,
+      truncated: cutAt <= d,
     },
     byFile: byFile.slice(0, LIST_CAP),
     importsFiles: imports.slice(0, LIST_CAP),
@@ -360,6 +474,8 @@ export type EstimateResult = {
     truncated: boolean;
   };
   testsToRun: string[];
+  testsTotal: number;
+  testsTruncated: boolean;
   note: string;
 };
 
@@ -373,26 +489,30 @@ export async function estimateChange(
   targets: Target[],
   depth = 3,
 ): Promise<EstimateResult> {
-  const imp = await impact(g, repo, targets, depth);
+  const { full, linked } = await analyze(g, repo, targets, depth);
+  const imp = cap(full, TEST_CAP);
   const resolved = imp.targets;
   const targetFiles = [...new Set(resolved.map((t) => t.file))];
   const entities = resolved.filter((t) => t.kind !== "File");
   const measured = entities.length > 0 ? entities : resolved;
   const targetLoc = measured.reduce((s, t) => s + (t.loc ?? 0), 0);
-  const maxCyclomatic = Math.max(0, ...resolved.map((t) => t.cc ?? 0));
-  const exportedTargets = resolved.filter((t) => t.exported).length;
+  // A File node has no complexity or exports of its own: a file target is measured by what it declares.
+  const fileTargets = resolved.filter((t) => t.kind === "File").map((t) => t.file);
+  const declared = fileTargets.length > 0 ? await g.entitiesIn(repo, fileTargets) : [];
+  const inspected = [...new Map([...entities, ...declared].map((t) => [t.id, t])).values()];
+  const maxCyclomatic = Math.max(0, ...inspected.map((t) => t.cc ?? 0));
+  const exportedTargets = inspected.filter((t) => t.exported).length;
   const targetModules = new Set(resolved.map((t) => t.module).filter(Boolean));
   const crossModule = imp.summary.modules.filter((m) => !targetModules.has(m));
 
   const { commits, churn } = await g.fileHistory(repo, targetFiles);
 
-  const affected = new Set([...targetFiles, ...imp.byFile.map((g) => g.file), ...imp.importerFiles]);
   const coupling = await g.coChanges(repo, targetFiles, 50);
-  const hiddenCoupling = coupling.filter((r) => !affected.has(r.file)).slice(0, 10);
+  const hiddenCoupling = coupling.filter((r) => !linked.has(r.file)).slice(0, 10);
 
   let score = 0;
   const reasons: string[] = [];
-  const files = imp.summary.files + imp.importerFiles.length;
+  const files = imp.summary.files + imp.summary.importerFiles;
   if (files > 15) {
     score += 3;
     reasons.push(`${files} dependent files (>15)`);
@@ -422,8 +542,12 @@ export async function estimateChange(
     reasons.push(`complex target (cyclomatic ${maxCyclomatic})`);
   }
   if (imp.summary.testFiles === 0) {
-    score += 1;
-    reasons.push("no test reaches the targets");
+    // A cut search does not show that there is no test, so it is reported but not scored.
+    if (imp.testsTruncated) reasons.push("no test found before the search limit");
+    else {
+      score += 1;
+      reasons.push("no test reaches the targets");
+    }
   }
   if (commits >= 10) {
     score += 1;
@@ -458,13 +582,18 @@ export async function estimateChange(
       truncated: imp.summary.truncated,
     },
     testsToRun: imp.tests,
+    testsTotal: imp.testsTotal,
+    testsTruncated: imp.testsTruncated,
     note: "Heuristic size is uncalibrated; rely on the signals.",
   };
 }
 
-/** Test files that reach the targets through calls/references or (transitive) imports. */
-export async function testsFor(g: GraphReader, repo: string, targets: Target[], depth = 4): Promise<string[]> {
-  return (await impact(g, repo, targets, depth)).tests;
+export type TestsForResult = { tests: string[]; total: number; truncated: boolean };
+
+/** Test files that reach the targets through calls/references (at any distance) or a direct import. */
+export async function testsFor(g: GraphReader, repo: string, targets: Target[]): Promise<TestsForResult> {
+  const r = await impact(g, repo, targets);
+  return { tests: r.tests, total: r.testsTotal, truncated: r.testsTruncated };
 }
 
 /** Ad-hoc read-only query in the backend's dialect (guarded, read-only, timeout, row cap). */

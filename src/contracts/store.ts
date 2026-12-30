@@ -1,3 +1,5 @@
+import type { InferenceSkip } from "./graph.ts";
+
 // The graph store port. Domain code (queries.ts, sync.ts) depends only on these interfaces;
 // each backend (today ladybug.ts) implements them in its own query dialect. Readers get
 // GraphReader, the loader gets GraphWriter, ad-hoc queries go through RawQueryPort (interface
@@ -33,6 +35,7 @@ export type EntityRow = {
   /** Runnable test file (isTest and not a helper/fixture); see isTestEntry. */
   testEntry?: boolean;
   module?: string;
+  inference?: InferenceSkip;
 };
 
 /** An entity one hop away, with the relationship type that reached it. */
@@ -50,6 +53,9 @@ export type PossibleCaller = {
   targetQname: string;
   candidates: number;
 };
+
+/** A method left out of the inference by method name; `name` is its qualified name. */
+export type ExcludedTarget = { name: string; file: string; reason: InferenceSkip };
 
 export type ReadOptions = { timeoutMs?: number; maxRows?: number };
 
@@ -70,6 +76,8 @@ export interface GraphReader {
   entitiesNamed(repo: string, file: string, name: string): Promise<EntityRow[]>;
   /** The File node for `file` (empty when missing). */
   fileNode(repo: string, file: string): Promise<EntityRow[]>;
+  /** Entities (not files or folders) declared in `files`; ordered by file, start, qualified name, id. */
+  entitiesIn(repo: string, files: string[]): Promise<EntityRow[]>;
   /** Ids of every node located in `files`. */
   idsInFiles(repo: string, files: string[]): Promise<string[]>;
   /**
@@ -80,6 +88,11 @@ export interface GraphReader {
   neighbors(repo: string, ids: string[], direction: Direction, maxRows: number): Promise<Neighbor[]>;
   /** Callers with a MAY_CALL edge into any of `ids`, ordered by file, line, caller, target; at most `maxRows`. */
   possibleCallers(repo: string, ids: string[], maxRows: number): Promise<PossibleCaller[]>;
+  /**
+   * The methods marked as skipped by the inference among `ids` and the methods of the classes in `ids`,
+   * one per (file, name, reason), in no particular order.
+   */
+  excludedFromInference(repo: string, ids: string[]): Promise<ExcludedTarget[]>;
   /** Files importing any of `files` (one hop), with their test flags. */
   importersOf(
     repo: string,

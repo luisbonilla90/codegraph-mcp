@@ -47,6 +47,24 @@ export function runGit(directory: string, args: string[]): Promise<string | unde
   });
 }
 
+/**
+ * Merge-base of two commits. Null when they share no history, which git says by exiting with 1 and printing
+ * nothing; undefined when git failed in any other way (signal, timeout, corrupt repository).
+ */
+export function gitMergeBase(directory: string, a: string, b: string): Promise<string | null | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      "git", // NOSONAR(S4036): the user's own git, found on PATH
+      ["-C", directory, ...GIT_CONFIG_ARGS, "merge-base", a, b],
+      { env: gitEnv(), timeout: 120_000 },
+      (error, stdout) => {
+        if (!error) resolve(stdout.trim() || undefined);
+        else resolve(error.code === 1 && stdout === "" ? null : undefined);
+      },
+    );
+  });
+}
+
 /** Synchronous git returning raw stdout, or undefined on any failure (including output over maxBuffer). */
 export function runGitSync(
   directory: string,

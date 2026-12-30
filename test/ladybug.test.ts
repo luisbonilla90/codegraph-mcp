@@ -157,7 +157,19 @@ describe("LadybugStore", () => {
       await s.replaceRepo(buildProjection(graph("foo"), "r"));
       await assert.rejects(s.rawQuery("r", "MATCH (n:CodeNode) SET n.name = 'x'", {}, {}), /SET/);
       await assert.rejects(s.rawQuery("r", "WITH '//' AS x LOAD FROM '/etc/hostname' RETURN *", {}, {}), /LOAD/);
-      await assert.rejects(s.rawQuery("r", "MATCH (n:Nope) RETURN n", {}, {}), /Nope/);
+      await assert.rejects(s.rawQuery("r", "MATCH (n:Nope) RETURN n", {}, {}), { code: "parse", message: /Nope/ });
+      await assert.rejects(s.rawQuery("r", "UNWIND [0] AS z RETURN 1 % z AS x", {}, {}), { code: "engine" });
+      await assert.rejects(
+        s.rawQuery(
+          "r",
+          "UNWIND range(1, 20000) AS a UNWIND range(1, 20000) AS b RETURN sum(a * b) AS s",
+          {},
+          {
+            timeoutMs: 20,
+          },
+        ),
+        { code: "timeout" },
+      );
       assert.equal((await s.rawQuery("r", "UNWIND range(1, 50) AS x RETURN x", {}, { maxRows: 3 })).length, 3);
       assert.deepEqual(await s.rawQuery("r", "MATCH (n:CodeNode) RETURN sum(n.cc) AS s, count(*) AS c", {}, {}), [
         { s: 2, c: 4 },

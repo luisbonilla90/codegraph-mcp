@@ -19,7 +19,12 @@ Start here: [what it is and how it works](https://github.com/luisbonilla90/codeg
   (aliases, barrels, namespaces, `this`/`super`, CommonJS, JSX, tsconfig `paths`), so homonyms resolve correctly.
 - Python v1 (tree-sitter, `.py`): entities (Function/Class/Method), imports, calls, inheritance and overrides, test flags
   (`test_*.py`, `*_test.py` are test entries; `conftest.py` and helpers under `tests/` are test files, not entries).
-  Limits: no type inference (`x.m()` and `self.a.m()` only get `MayCall` links, by name); a parameter called as a function is unresolved;
+  `x.m()` and `self.a.m()` are `Call` links when the code states the class of `x` or `self.a`: an annotation (`Gate`,
+  `Gate | None`, `Optional[Gate]`, `"Gate"`), a constructor (`Gate()`, also `Gate().m()`), `with Gate() as x` when
+  `__enter__` returns `self`, or `self.a = parameter` with an annotated parameter.
+  Limits: no type inference (a name with two types, or bound in any other way, stays untyped: its calls only get
+  `MayCall` links, by name); return types, generics, protocols and `isinstance` are not read; assignments to an
+  attribute from outside its class are not seen; a parameter called as a function is unresolved;
   re-exports through `__init__.py` are not followed; calls in default arguments and class-base expressions are not
   collected; import roots are the repo and `src/` only (others, e.g. `src/python/`, become external); names from
   `__all__` and star imports are not bound; `.pyi` is skipped; dynamic calls (`getattr`, `eval`) are out.
@@ -67,12 +72,35 @@ Graph tools (need a graph store; each first brings the graph up to date):
 | Tool              | Inputs                                                                                                                                                                   | Returns                                                                                                                                              |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `find_entity`     | `name`                                                                                                                                                                   | matching entities with file, lines, kind, loc, cc, fan-in/out, exported                                                                              |
-| `impact`          | `path`, `name?`, `depth?` (3)                                                                                                                                            | dependents (calls, references, subclasses, override dispatch) grouped by file, modules, importers, tests                                             |
+| `impact`          | `path`, `name?`, `depth?` (3)                                                                                                                                            | dependents up to `depth` (calls, references, subclasses, override dispatch) by file, modules, importers, tests                                       |
 | `dependencies`    | `path`, `name?`, `depth?` (2)                                                                                                                                            | callees/used types transitively, imported files, external packages                                                                                   |
 | `estimate_change` | `targets[]`, `depth?` (3)                                                                                                                                                | raw signals + uncalibrated S/M/L/XL size with reasons + tests to run                                                                                 |
-| `tests_for`       | `path`, `name?`                                                                                                                                                          | test files reaching the target                                                                                                                       |
-| `diff_vs_base`    | `base?` (ref, default: `origin/HEAD`, else the first of main, origin/main, master, origin/master, develop, origin/develop; or `CODEGRAPH_BASE_BRANCH`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files, entities added, removed or changed in place (signature or body), new side-effect and introduced edges, broken dependents, tests to run |
+| `tests_for`       | `path`, `name?`                                                                                                                                                          | `{ tests, total, truncated }`: test files reaching the target                                                                                        |
+| `diff_vs_base`    | `base?` (ref, default: `CODEGRAPH_BASE_BRANCH`, else `origin/HEAD` or the first of main, origin/main, master, origin/master, develop, origin/develop that shares history with `HEAD`), `maxItems?` (50) | structural diff of the working tree vs the merge-base: changed files, entities added, removed or changed in place (signature or body), new side-effect and introduced edges, broken dependents, tests to run, `files.outsideGraph` |
 | `cypher_read`     | `query`, `params?`                                                                                                                                                       | read-only Cypher on LadybugDB (guarded, read-only connection, 10 s, 200 rows); `$repo` is bound                                                      |
+
+Without `name`, `estimate_change` measures a file by its entities: `maxCyclomatic` is the highest among them and
+`exportedTargets` counts the exported ones. Its score and `hiddenCoupling` use every dependent, importer and test found,
+not the capped lists.
+
+Test lists (`tests_for`, `impact.tests`, `estimate_change.testsToRun`, `diff_vs_base.testsToRun`) are searched over
+the whole call graph, not only up to `depth`, plus the files that import a target directly. They are ordered by
+distance, then path (a direct importer counts as 1; a test that replaces a helper adds its import hops to the helper's
+distance; in `diff_vs_base` changed tests come first) and hold up to 200 files, more only for changed tests. The other
+tools add `testsTotal` and `testsTruncated` (`tests_for`: `total` and `truncated`). Truncated means over the cap, or a
+search cut by the 2000-node limit or a full store page; then the total counts only the tests found.
+`impact.summary.truncated` refers only to the dependents within `depth`, and `summary.depthLimited` says that there are
+more further out.
+
+`impact.possibleCallers` come from method names. When a call on a value of unknown type uses a standard-library name (or
+a Python dunder), or a name that more than 8 methods share, nothing is inferred and those methods are marked;
+`possibleCallers.excluded` (`{ total, truncated, items: [{ name, file, reason }] }`, up to 60, absent when empty) lists
+the marked targets, including the methods of a target class or file.
+
+Before each query, and each listing from the JSON index, the server checks whether files or `HEAD` changed and
+re-indexes only if they did. A successful check is reused for 250 ms, counted from when the files were read, so only
+an edit made within that window can be missed; `diff_vs_base` always checks. A failed re-index is reported as an error
+and retried by the next call.
 
 ## Hardened: what changed
 
@@ -180,7 +208,8 @@ root's, more only while that many calls are running.
 
 `--sync <directory>` re-indexes and reloads the graph store, then exits.
 `--index-only <directory> [<output.json>]` indexes without starting the server; without an output it
-writes to the index path the server reads (`scripts/index-repo` uses this).
+writes to the index path the server reads (`scripts/index-repo` uses this). It does not load the graph store, so the
+next query re-indexes; the same happens after a re-index that failed or was killed.
 
 ### Logs
 
@@ -190,12 +219,31 @@ the directory is created 0700 only when missing (an existing one is left as is).
 and deletes files dated more than 14 days before today (so the last 15 calendar days, today included, are kept). Events: `server.start`, `server.stop`,
 `tool.call`, `tool.result` (tool, ok, ms; rows/truncated for `cypher_read`), `sync`, `index.build`, `lock.wait`,
 `store.open`, `store.reload`, `guard.reject`, `error`. Logs never contain source code, file contents, env values
-or query text: `cypher_read` records only the query hash and length (and the error class on failure).
+or query text: `cypher_read` records only the query hash and length (and the error class and code on failure).
+
+Every `error` and `guard.reject` event of a tool carries a `code` from a fixed list: `file-not-found`, `not-indexed`,
+`entity-not-found`, `not-a-repo`, `invalid-ref`, `missing-ref`, `no-merge-base`, `git-failed`, `invalid-worktree`,
+`worktree-removed`, `worktree-changed`, `invalid-args`, `no-store`, `index-missing`, `index-malformed`,
+`not-a-directory`, and `internal` for anything else. A query that fails in `cypher_read` is `guard` (refused),
+`parse` (not prepared: syntax, unknown names), `timeout` or `engine` (failed while running).
+
+### Errors about paths
+
+When a path given to a tool is not in the graph because an indexing rule leaves it out, the answer is
+`Not indexed: <path> (<reason>)`: `excluded directory`, `directory`, `declaration file`, `minified`, `too large`,
+`language not supported` or `ignored by git`. Only paths inside the root, also after resolving links, are looked at;
+any other missing path is `File not found: <path>`. In a worktree passed as `worktree`, a file or folder that
+disappears during the call gives `the worktree changed while being examined; retry`.
 
 ### Base comparison (`diff_vs_base`)
 
 Compares the working tree with the merge-base of `HEAD` and the base ref (`base` argument, `CODEGRAPH_BASE_BRANCH`,
-or the first default branch found). The base index is built in-process from git objects (`ls-tree` + `cat-file`):
+`origin/HEAD` or a default branch name). A base picked automatically that shares no history with `HEAD` is skipped for
+the next candidate: the answer lists the ones left out in `base.skipped` and a note names them and the one used. A ref
+given by `base` or `CODEGRAPH_BASE_BRANCH` is never replaced, and in a shallow clone no other is tried. Only git saying
+there is no common ancestor skips a candidate: any other `merge-base` failure is an error.
+
+The base index is built in-process from git objects (`ls-tree` + `cat-file`):
 no checkout, no worktree, no filters, no hooks, no fetch (a missing ref is an error; fetch it yourself). It is
 cached per merge-base sha under `$CODEGRAPH_HOME/indexes` (the 3 most recently used are kept), so the first call per
 base sha builds a second full TypeScript program; later calls are a cache hit.
@@ -203,11 +251,17 @@ base sha builds a second full TypeScript program; later calls are a cache hit.
 Limitations: `head.dirty` is computed by hashing sources against the `HEAD` tree, so autocrlf/eol/LFS can show files as
 modified on a clean tree; an entity counts as modified when the hash of its signature or body tokens differs (layout, comments, semicolons, commas,
 quote style and redundant parentheses do not count; the hashes stay in the JSON index and are never returned); a change outside any entity (imports, top-level constants) or to comments shows
-only as a modified file; homonyms in one file are paired by those hashes, then by order, so editing several at once can mislabel them; `testsToRun` lists whole test files reaching the changed files (impact targets capped at 50, over-reports) plus every added or modified test file;
+only as a modified file; homonyms in one file are paired by those hashes, then by order, so editing several at once can mislabel them; `testsToRun` lists whole test files reaching the changed files (impact targets capped at 50, over-reports) plus every added or modified test file (`testsTruncated` when the targets or the list were capped);
 a subdirectory root whose tsconfig `extends` a file outside it reads that file from the work tree, not the base commit;
 `brokenDependents` lists only dependents left behind in files unchanged by the branch (same sha in base and head), so a reference in an edited file is never reported; an entity moved to another file is still removed + added (over-reported in `brokenDependents` when unchanged code references it);
 a partial or shallow clone without the base objects makes `diff_vs_base` fail (it never fetches);
 in a monorepo, a `node_modules` symlink to a workspace package is read from disk, not from the base commit.
+
+`files.outsideGraph` counts the files with changes committed between the merge-base and `HEAD` that neither the base
+graph nor the current one holds (docs, config, other languages, skipped sources), comparing both trees with `ls-tree`
+without reading them: each added, removed or changed entry (content or mode) counts once, a symlink or a submodule
+pointer like any file, a rename as two. Uncommitted changes to such files are not counted. It covers the indexed
+directory only, and is left out, with a note, when a tree cannot be listed.
 
 ### Indexing rules
 
@@ -259,6 +313,7 @@ Needs Node ≥ 22.18 (runs the TypeScript sources directly). The server itself s
 | `test/base-index.test.ts`   | integration (git)        | base index from git objects equals the working-tree index, cache per sha, GC, locking                                                        |
 | `test/diff.test.ts`         | unit                     | graph diff: files, entities, edges, broken dependents, determinism                                                                           |
 | `test/diff-tool.test.ts`    | MCP, in-process          | `diff_vs_base`: output, errors, dirty flag, caps, logging                                                                                    |
+| `test/not-indexed.test.ts`  | integration (git), MCP   | the reasons of `Not indexed` and the paths outside the root that get none                                                                    |
 | `test/worktrees.test.ts`    | MCP, in-process (git)    | `worktree`: validation, one index per worktree, cleanup, open-store cap, the `codegraph:` line                                               |
 | `test/ladybug.test.ts`      | integration (embedded)   | contract on LadybugDB, typed columns, atomic swap, reopen on change, failed load rollback, values and paths through CSV                     |
 

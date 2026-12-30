@@ -53,6 +53,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
       "engines/indexing/py-indexer/fingerprint.ts",
       "engines/indexing/py-indexer/grammar.ts",
       "engines/indexing/py-indexer/standard-names.ts",
+      "engines/indexing/py-indexer/types.ts",
       "engines/indexing/index-common.ts",
     ],
     analysis: ["engines/analysis/graph.ts", "engines/analysis/queries.ts"],
@@ -115,6 +116,7 @@ const PACKAGES: Record<string, string[]> = {
     "engines/indexing/py-indexer/calls.ts",
     "engines/indexing/py-indexer/fingerprint.ts",
     "engines/indexing/py-indexer/grammar.ts",
+    "engines/indexing/py-indexer/types.ts",
   ],
   zod: ["clients/server.ts"],
 };

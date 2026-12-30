@@ -48,7 +48,7 @@ const relationshipOrder = compareBy<Relationship>(
 
 function findFile(graph: Graph, path: string): GraphNode {
   const fileNode = graph.nodes.find((n) => n?.type === "File" && n.name === path);
-  if (!fileNode) throw new NotFoundError(`File not found: ${path}`);
+  if (!fileNode) throw new NotFoundError(`File not found: ${path}`, "file-not-found", path);
   return fileNode;
 }
 
@@ -78,7 +78,7 @@ export function listEntityRelationships(graph: Graph, path: string, name: string
   const entityIds = new Set(
     graph.nodes.filter((n) => n && n.name === name && n.file_id === fileNode.id).map((n) => n.id),
   );
-  if (entityIds.size === 0) throw new NotFoundError(`Entity not found: ${name} in ${path}`);
+  if (entityIds.size === 0) throw new NotFoundError(`Entity not found: ${name} in ${path}`, "entity-not-found");
 
   const ref = (n: GraphNode): EntityRef => ({
     name: n.name as string,

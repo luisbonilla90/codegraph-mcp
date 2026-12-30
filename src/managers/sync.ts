@@ -7,14 +7,16 @@ import {
   ensureLockDir,
   indexExists,
   indexPathFor,
+  markStateIncomplete,
   readState,
+  removeState,
   withIndexLock,
   writeState,
 } from "../access/index-access.ts";
 import { gitHead, readHistory } from "../access/repository/git.ts";
 import { workTreeDirty } from "../access/repository/repository-access.ts";
 import { walkSources } from "../access/repository/walk.ts";
-import type { IndexStats } from "../contracts/graph.ts";
+import type { BuiltinGraph, IndexStats } from "../contracts/graph.ts";
 import type { GraphStore } from "../contracts/store.ts";
 import { GENERATOR } from "../engines/indexing/ts-indexer.ts";
 import type { Config, StoreConfig } from "../utilities/config.ts";
@@ -27,8 +29,11 @@ import { assertDirectory, indexWorkTree } from "./indexer.ts";
 // serializes work across processes (several MCP servers on one repo); within a process,
 // concurrent callers share the same in-flight sync.
 
-/** A freshness check this recent is trusted without re-walking the tree. */
-export const CHECK_INTERVAL_MS = 2000;
+/**
+ * A freshness check this recent is trusted without re-walking the tree; it only groups calls made together.
+ * Counted from the moment the files were read, and only for a sync that succeeded.
+ */
+export const CHECK_INTERVAL_MS = 250;
 
 export type SyncResult = {
   status: "fresh" | "reindexed";
@@ -64,13 +69,17 @@ function sameManifest(a: Record<string, [number, number]>, b: Record<string, [nu
   return ka.every((k) => b[k] !== undefined && b[k][0] === a[k][0] && b[k][1] === a[k][1]);
 }
 
-const inFlight = new Map<string, Promise<SyncResult>>();
+/** A sync in progress; `readAt` is set once it has started reading the files. */
+type Run = { promise: Promise<SyncResult>; readAt?: number };
+
+const inFlight = new Map<string, Run>();
 const lastCheck = new Map<string, number>();
 
 /**
  * Makes sure the index (and the graph-store projection, when configured) reflects the working tree.
  * `force` re-indexes unconditionally; `recheck` skips the recent-check shortcut but still re-indexes only
- * when something changed.
+ * when something changed. A caller shares a sync in progress only while what that sync read is still recent
+ * enough for it; otherwise its own sync runs after that one.
  */
 export function ensureFresh(
   config: Config,
@@ -78,19 +87,39 @@ export function ensureFresh(
   deps: SyncDeps = defaultDeps,
 ): Promise<SyncResult> {
   const key = `${config.indexDir}\0${config.directory}`;
+  const recent = (t: number): boolean => !options.recheck && deps.now() - t < CHECK_INTERVAL_MS;
   const running = inFlight.get(key);
-  if (running && !options.force) return running;
+  if (running && !options.force && (running.readAt === undefined || recent(running.readAt))) return running.promise;
   // A worktree's index may have been removed by another process's cleanup since the last check.
   const removed = config.lockBase !== undefined && !indexExists(config);
-  if (!removed && !options.force && !options.recheck && deps.now() - (lastCheck.get(key) ?? 0) < CHECK_INTERVAL_MS) {
+  if (!running && !removed && !options.force && recent(lastCheck.get(key) ?? 0)) {
     return Promise.resolve({ status: "fresh", ms: 0, reason: "checked recently" });
   }
-  const p = doSync(config, Boolean(options.force), deps).finally(() => {
-    inFlight.delete(key);
-    lastCheck.set(key, deps.now());
-  });
-  inFlight.set(key, p);
-  return p;
+  const run = {} as Run;
+  const sync = () =>
+    doSync(config, Boolean(options.force), deps, () => {
+      run.readAt = deps.now();
+    });
+  // A forced sync starts at once (the lock serializes it); one that is only too late to share the running sync
+  // is queued here, so that a long re-index cannot make it time out on the lock.
+  const started = running && !options.force ? running.promise.then(sync, sync) : sync();
+  run.promise = started
+    .then(
+      (result) => {
+        // Never moved back: a sync that ends late may have read before the one already recorded.
+        lastCheck.set(key, Math.max(lastCheck.get(key) ?? 0, run.readAt as number));
+        return result;
+      },
+      (error) => {
+        lastCheck.delete(key); // the next call must look again, whatever an earlier sync found
+        throw error;
+      },
+    )
+    .finally(() => {
+      if (inFlight.get(key) === run) inFlight.delete(key);
+    });
+  inFlight.set(key, run);
+  return run.promise;
 }
 
 /** Forgets in-process freshness memory (tests, or after external changes to the index dir). */
@@ -98,7 +127,40 @@ export function resetFreshness(): void {
   lastCheck.clear();
 }
 
-async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<SyncResult> {
+type Rebuilt = { graph: BuiltinGraph; projection?: ProjectionStats };
+
+/** Writes the repo's index and, with a store configured, reloads it. */
+async function rebuild(config: Config, deps: SyncDeps, manifest: Record<string, [number, number]>): Promise<Rebuilt> {
+  const { logger } = deps;
+  const tBuild = deps.now();
+  const graph = await indexWorkTree(config, indexPathFor(config));
+  const { files, entities } = graph.stats;
+  logEvent(logger, "info", "index.build", {
+    files,
+    entities,
+    ms: deps.now() - tBuild,
+    rssMB: Math.round(process.memoryUsage().rss / 1048576),
+  });
+
+  let projection: ProjectionStats | undefined;
+  if (config.store) {
+    const history = await readHistory(config.directory, (p) => p in manifest);
+    const p = buildProjection(graph, config.repoId, history);
+    p.meta.path = config.directory; // identifies the checkout (two clones may share a repo id)
+    const tLoad = deps.now();
+    await (await deps.store(config.store)).replaceRepo(p);
+    projection = projectionStats(p);
+    logEvent(logger, "info", "store.reload", {
+      ms: deps.now() - tLoad,
+      nodes: projection.nodes,
+      rels: relCount(projection),
+    });
+  }
+  return { graph, projection };
+}
+
+/** `onRead` is called with the lock held, right before the files are read. */
+async function doSync(config: Config, force: boolean, deps: SyncDeps, onRead: () => void): Promise<SyncResult> {
   const t0 = deps.now();
   assertDirectory(config.directory);
   ensureLockDir(config);
@@ -107,6 +169,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
     config,
     async () => {
       ensureIndexDir(config);
+      onRead();
       const manifest = manifestOf(config.directory);
       const head = (await gitHead(config.directory)) ?? null;
       const target = storeKey(config.store);
@@ -115,7 +178,7 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
 
       let reason: string | undefined;
       if (force) reason = "forced";
-      else if (!prev || !hasIndex) reason = "no previous index";
+      else if (!prev || prev.incomplete || !hasIndex) reason = "no previous index";
       else if (prev.generator !== GENERATOR || prev.repoId !== config.repoId) reason = "indexer changed";
       else if (!sameManifest(prev.manifest, manifest)) reason = "files changed";
       else if (prev.head !== head) reason = "HEAD moved";
@@ -131,30 +194,17 @@ async function doSync(config: Config, force: boolean, deps: SyncDeps): Promise<S
         return { status: "fresh", ms };
       }
 
-      const tBuild = deps.now();
-      const graph = await indexWorkTree(config, indexPathFor(config));
-      const { files, entities } = graph.stats;
-      logEvent(logger, "info", "index.build", {
-        files,
-        entities,
-        ms: deps.now() - tBuild,
-        rssMB: Math.round(process.memoryUsage().rss / 1048576),
-      });
-
-      let projection: ProjectionStats | undefined;
-      if (config.store) {
-        const history = await readHistory(config.directory, (p) => p in manifest);
-        const p = buildProjection(graph, config.repoId, history);
-        p.meta.path = config.directory; // identifies the checkout (two clones may share a repo id)
-        const tLoad = deps.now();
-        await (await deps.store(config.store)).replaceRepo(p);
-        projection = projectionStats(p);
-        logEvent(logger, "info", "store.reload", {
-          ms: deps.now() - tLoad,
-          nodes: projection.nodes,
-          rels: relCount(projection),
-        });
+      // From here the files on disk can disagree with the state until it is written again, also if the process dies.
+      markStateIncomplete(config);
+      let built: Rebuilt;
+      try {
+        built = await rebuild(config, deps, manifest);
+      } catch (error) {
+        removeState(config); // failed, not in progress: there is nothing left to describe
+        throw error;
       }
+      const { graph, projection } = built;
+      const { files, entities } = graph.stats;
       const state: IndexState = {
         version: STATE_VERSION,
         generator: GENERATOR,
