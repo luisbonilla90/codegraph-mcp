@@ -478,6 +478,56 @@ describe("a worktree removed during a call", () => {
   }
 });
 
+describe("a file missing during a call", () => {
+  const changed = "the worktree changed while being examined; retry";
+
+  /** A store that fails with `error` when the query opens it (the sync opens it first). */
+  const failingStore = (error: () => Error): Parameters<typeof callTool>[3] => {
+    let opened = 0;
+    return {
+      logger: NOOP_LOGGER,
+      store: async (c) => {
+        if (++opened === 2) throw error();
+        return openStore(c);
+      },
+    };
+  };
+  const fsError = (code: string, path?: string) =>
+    Object.assign(new Error(`${code}: no such file or directory, open '${path}'`), { code, path });
+
+  test("inside the worktree becomes a clean error without the path", async (t) => {
+    const { config, paths } = await setup(t, { CODEGRAPH_BACKEND: "ladybug" });
+    for (const code of ["ENOENT", "ENOTDIR"]) {
+      resetFreshness();
+      const store = failingStore(() => fsError(code, join(paths[0], "src/gone.ts")));
+      const r = await callTool(config, "find_entity", { name: "one_fn", worktree: paths[0] }, store);
+      assert.deepEqual(r, { content: [{ type: "text", text: changed }], isError: true }, code);
+    }
+  });
+
+  test("about another path, or on the configured root, stays as it is", async (t) => {
+    const { config, paths, root } = await setup(t, { CODEGRAPH_BACKEND: "ladybug" });
+    const cases: [string | undefined, Error][] = [
+      [paths[0], fsError("ENOENT", join(root, "src/gone.ts"))],
+      [paths[0], fsError("ENOENT", `${paths[0]}-sibling/x`)],
+      [paths[0], fsError("ENOENT", "git")],
+      [paths[0], fsError("ENOENT")],
+      [paths[0], fsError("EACCES", join(paths[0], "x"))],
+      [undefined, fsError("ENOENT", join(root, "src/gone.ts"))],
+    ];
+    for (const [worktree, error] of cases) {
+      resetFreshness();
+      const r = await callTool(
+        config,
+        "find_entity",
+        { name: "one_fn", ...(worktree ? { worktree } : {}) },
+        failingStore(() => error),
+      );
+      assert.equal(r.content[0].text, `Error: ${error.message}`);
+    }
+  });
+});
+
 test("a base index takes its lock before creating the worktree's folder", async (t) => {
   const { paths, config, git } = await setup(t);
   const at = locationOf(config, paths[0]);

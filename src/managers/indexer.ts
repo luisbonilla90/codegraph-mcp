@@ -6,13 +6,14 @@ import {
   withIndexLock,
   writeIndex,
 } from "../access/index-access.ts";
+import { withCode } from "../contracts/errors.ts";
 import type { BuiltinGraph, IndexStats } from "../contracts/graph.ts";
 import { buildIndexAsync } from "../engines/indexing/ts-indexer.ts";
 import type { Config } from "../utilities/config.ts";
 
 export function assertDirectory(directory: string): void {
   if (!existsSync(directory) || !statSync(directory).isDirectory()) {
-    throw new Error(`Not a directory: ${directory}`);
+    throw withCode("not-a-directory", new Error(`Not a directory: ${directory}`));
   }
 }
 
