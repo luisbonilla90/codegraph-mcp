@@ -2,6 +2,9 @@
 
 ## 0.4.0
 
+- Python: `x.m()` and `self.a.m()` are `Call` links, no longer only `MayCall`, when the code states the class of the
+  receiver (annotation, constructor, `with`), so `impact`, `tests_for` and `dependencies` follow them; existing indexes
+  are rebuilt once.
 - **Breaking:** `tests_for` answers `{ tests, total, truncated }` instead of a list; read `.tests`.
 - Test lists are no longer cut silently: tests are searched over the whole call graph (not only up to `depth`), listed
   closest first, capped at 200 instead of 60, and `impact`, `estimate_change` and `diff_vs_base` add `testsTotal` and

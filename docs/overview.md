@@ -60,7 +60,8 @@ Source code is not part of them.
 ## Limits
 
 - Calls through untyped values or into libraries are not in the graph: read "no dependents" as "none found".
-- Python calls such as `x.m()` or `self.a.m()` stay unresolved.
+- Python calls such as `x.m()` or `self.a.m()` are resolved only when the code states the class of the receiver
+  (annotation, constructor or `with`); otherwise they stay unresolved.
 - The S/M/L/XL size of `estimate_change` is a heuristic and is not calibrated; rely on the signals next to it.
 - `diff_vs_base` detects entities modified in place from hashes of their tokens. Changes outside any entity (imports,
   top-level constants) and comment-only edits show only as a modified file; an entity moved to another file is removed + added.
