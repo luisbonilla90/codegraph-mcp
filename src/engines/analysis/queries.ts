@@ -1,5 +1,12 @@
 import { QueryError } from "../../contracts/errors.ts";
-import type { EntityRow, GraphReader, PossibleCaller, RawQueryPort, Row } from "../../contracts/store.ts";
+import type {
+  EntityRow,
+  ExcludedTarget,
+  GraphReader,
+  PossibleCaller,
+  RawQueryPort,
+  Row,
+} from "../../contracts/store.ts";
 import { byCodeUnit } from "../../utilities/compare.ts";
 
 // Domain queries behind the MCP tools, written against the GraphReader port (no query
@@ -212,7 +219,13 @@ export type PossibleCallerItem = {
   isTest?: boolean;
 };
 
-export type PossibleCallers = { total: number; truncated: boolean; items: PossibleCallerItem[] };
+export type PossibleCallers = {
+  total: number;
+  truncated: boolean;
+  items: PossibleCallerItem[];
+  /** Targets the inference skipped: callers of these cannot show up above. Absent when there are none. */
+  excluded?: { total: number; truncated: boolean; items: ExcludedTarget[] };
+};
 
 type CallSite = { row: PossibleCaller; calls: Set<string>; reachesTarget: boolean };
 
@@ -268,7 +281,13 @@ async function possibleCallers(
   const unknown = rows.filter((r) => !known.has(r.id));
   const found = callSites(unknown, new Set(seeds)).sort(bySite);
   const items = found.slice(0, LIST_CAP).map(callerItem);
-  return { total: found.length, truncated: found.length > LIST_CAP || rows.length >= page, items };
+  const result = { total: found.length, truncated: found.length > LIST_CAP || rows.length >= page, items };
+  const excluded = (await g.excludedFromInference(repo, seeds)).sort(
+    (a, b) => byCodeUnit(a.file, b.file) || byCodeUnit(a.name, b.name),
+  );
+  if (excluded.length === 0) return result;
+  const total = excluded.length;
+  return { ...result, excluded: { total, truncated: total > LIST_CAP, items: excluded.slice(0, LIST_CAP) } };
 }
 
 export type ImpactResult = {

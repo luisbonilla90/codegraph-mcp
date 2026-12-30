@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
-import type { BuiltinGraph, EntityKind, GraphLink, GraphNode, IndexStats, LinkKind } from "../../contracts/graph.ts";
+import type {
+  BuiltinGraph,
+  EntityKind,
+  GraphLink,
+  GraphNode,
+  IndexStats,
+  InferenceSkip,
+  LinkKind,
+} from "../../contracts/graph.ts";
 import type { Skipped } from "../../contracts/repository.ts";
 import { byCodeUnit } from "../../utilities/compare.ts";
 
@@ -46,10 +54,12 @@ const MAX_CANDIDATES = 8;
 export class MayCallCandidates {
   private readonly byName = new Map<string, string[]>();
   private readonly standard: ReadonlySet<string>;
+  private readonly reserved: RegExp | undefined;
 
-  /** `standard`: names that never get a link (the standard library of the language). */
-  constructor(standard: ReadonlySet<string>) {
+  /** `standard` and `reserved`: names that never get a link (standard library, names the language reserves). */
+  constructor(standard: ReadonlySet<string>, reserved?: RegExp) {
     this.standard = standard;
+    this.reserved = reserved;
   }
 
   add(name: string, id: string): void {
@@ -58,12 +68,26 @@ export class MayCallCandidates {
     else this.byName.set(name, [id]);
   }
 
-  /** A MayCall link from `source` to every method called `name`; `line` is the 0-based call site. */
+  private skipReason(name: string, candidates: number): InferenceSkip | undefined {
+    if (this.standard.has(name) || this.reserved?.test(name)) return "common-name";
+    return candidates > MAX_CANDIDATES ? "many-candidates" : undefined;
+  }
+
+  /**
+   * A MayCall link from `source` to every method called `name`; `line` is the 0-based call site. When the
+   * name is not inferred, no link is added and the methods are marked with `data.inference` instead.
+   */
   link(builder: GraphBuilder, source: string, name: string, line: number): void {
-    if (this.standard.has(name)) return;
-    const ids = this.byName.get(name) ?? [];
-    if (ids.length > MAX_CANDIDATES) return;
-    for (const id of ids) builder.addLink("MayCall", source, id, { line, candidates: ids.length });
+    const ids = this.byName.get(name);
+    if (!ids) return;
+    const skip = this.skipReason(name, ids.length);
+    for (const id of ids) {
+      if (!skip) builder.addLink("MayCall", source, id, { line, candidates: ids.length });
+      else {
+        const data = builder.nodeById.get(id)?.data;
+        if (data) data.inference = skip;
+      }
+    }
   }
 }
 

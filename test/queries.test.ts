@@ -6,6 +6,7 @@ import { storeKey } from "../src/access/graph-store/stores.ts";
 import type {
   Direction,
   EntityRow,
+  ExcludedTarget,
   GraphReader,
   Neighbor,
   PossibleCaller,
@@ -35,6 +36,7 @@ class ScriptedReader implements GraphReader, RawQueryPort {
     coupling?: { file: string; coChanges: number }[];
     byName?: EntityRow[];
     possible?: PossibleCaller[];
+    excluded?: ExcludedTarget[];
   };
   constructor(opts: ScriptedReader["opts"]) {
     this.opts = opts;
@@ -66,6 +68,11 @@ class ScriptedReader implements GraphReader, RawQueryPort {
   }
   async possibleCallers(_r: string, ids: string[], maxRows: number) {
     return (this.opts.possible ?? []).filter((c) => ids.includes(c.targetId)).slice(0, maxRows);
+  }
+  asksExcluded: string[] = [];
+  async excludedFromInference(_r: string, ids: string[]) {
+    this.asksExcluded = ids;
+    return this.opts.excluded ?? [];
   }
   async importersOf(_r: string, files: string[]) {
     return files.includes(this.opts.target.file) ? (this.opts.importers ?? []) : [];
@@ -245,6 +252,36 @@ describe("test lists", () => {
     const g = new Imports({ target, dependents: [conftest, used] });
     const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "f" }]);
     assert.deepEqual(r.tests, ["tests/conftest.py", "tests/test_a.py"]);
+  });
+});
+
+describe("targets excluded from inference", () => {
+  const TARGET = [{ path: "src/core/a.ts", name: "f" }];
+  const item = (i: number): ExcludedTarget => ({
+    name: `C${String(i).padStart(2, "0")}.get`,
+    file: "src/core/a.ts",
+    reason: "common-name",
+  });
+  const run = (excluded: ExcludedTarget[]) =>
+    impact(new ScriptedReader({ target, dependents: [], excluded }), "r", TARGET);
+
+  test("omitted when there are none", async () => {
+    assert.equal("excluded" in (await run([])).possibleCallers, false);
+  });
+
+  test("listed by file then name, asked for the targets only", async () => {
+    const other: ExcludedTarget = { name: "z", file: "src/a.ts", reason: "many-candidates" };
+    const g = new ScriptedReader({ target, dependents: [dep(1, "src/api")], excluded: [item(2), item(1), other] });
+    const r = await impact(g, "r", TARGET);
+    assert.deepEqual(r.possibleCallers.excluded, { total: 3, truncated: false, items: [other, item(1), item(2)] });
+    assert.deepEqual(g.asksExcluded, ["t"]);
+  });
+
+  test("capped like the other lists, and says so", async () => {
+    const r = await run(Array.from({ length: LIST_CAP + 1 }, (_, i) => item(i)));
+    const { excluded } = r.possibleCallers;
+    assert.deepEqual([excluded?.total, excluded?.truncated, excluded?.items.length], [LIST_CAP + 1, true, LIST_CAP]);
+    assert.equal(r.possibleCallers.truncated, false);
   });
 });
 
@@ -683,6 +720,6 @@ describe("cypherRead and store identity", () => {
 
   test("storeKey identifies the target and the projection version", () => {
     assert.equal(storeKey(undefined), null);
-    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p3");
+    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p5");
   });
 });

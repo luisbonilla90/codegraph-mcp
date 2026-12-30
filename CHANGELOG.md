@@ -21,7 +21,14 @@
 - Fix: `estimate_change` could report as `hiddenCoupling` a file linked in code that was past the cap of a list, or a test
   found beyond `depth`; it now compares against every dependent, importer and test found, and counts every importer.
 - `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
+- `impact` adds `possibleCallers.excluded`: targets for which calls by name were not inferred (`common-name` or
+  `many-candidates`), so no possible callers is not proof; existing indexes are rebuilt once.
+- `diff_vs_base` adds `files.outsideGraph`: files with committed changes that the graph does not cover (uncommitted
+  changes are not counted).
 - `estimate_change` says `no test found before the search limit`, and does not score it, when the search for tests was cut.
+- Python: `x.m()` and `self.a.m()` are `Call` links, no longer only `MayCall`, when the code states the class of the
+  receiver (annotation, constructor, `with`), so `impact`, `tests_for` and `dependencies` follow them; existing indexes
+  are rebuilt once.
 - Fix: queries no longer answer from an outdated graph after a failed re-index or an edit: a freshness check is now
   reused only after a success, for 250 ms (was 2 s) counted from when the files were read.
   A re-index that failed or was killed, and `--index-only`, are followed by a new re-index, also when the files are

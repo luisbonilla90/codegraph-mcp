@@ -780,7 +780,7 @@ describe("mixed repos and determinism", () => {
     assert.deepEqual(importsOf(g, "web/app.ts"), ["web/h.ts"]);
     assert.deepEqual(external(g, "svc/api.py"), ["express"]);
     assert.deepEqual(g.stats.skipped, [{ rel: "types.pyi", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/10");
+    assert.equal(g.generator, "codegraph-builtin/11");
   });
 
   test("two runs give byte-identical JSON; buildIndex works once the grammar is loaded", async (t) => {
@@ -922,6 +922,53 @@ describe("python MayCall for calls on untyped receivers", () => {
     assert.equal(eight.length, 8);
     assert.ok(eight.every((l) => "candidates" in l && l.candidates === 8));
     assert.deepEqual(mayCalls(await index(t, { ...classes(9), "app.py": caller })), []);
+  });
+
+  const marks = (g: BuiltinGraph) =>
+    g.nodes
+      .filter((n) => n.data?.inference !== undefined)
+      .map((n) => `${n.data?.qname} ${n.data?.inference}`)
+      .sort();
+
+  test("skipped calls mark standard names and dunders common-name; uncalled ones are not marked", async (t) => {
+    const g = await index(t, {
+      "gate.py": [
+        "class Gate:",
+        "    def get(self): pass",
+        "    def set(self): pass",
+        "    def __custom__(self): pass",
+        "    def __other__(self): pass",
+        "    def admit(self): pass",
+      ].join("\n"),
+      "app.py": "def run(x):\n    x.get()\n    x.__custom__()\n    x.admit()\n",
+    });
+    assert.deepEqual(marks(g), ["Gate.__custom__ common-name", "Gate.get common-name"]);
+  });
+
+  test("9 candidates mark every one many-candidates, 8 mark none", async (t) => {
+    assert.deepEqual(marks(await index(t, { ...classes(8), "app.py": caller })), []);
+    assert.deepEqual(
+      marks(await index(t, { ...classes(9), "app.py": caller })),
+      Array.from({ length: 9 }, (_, i) => `C${i}.launch many-candidates`),
+    );
+  });
+
+  test("super(), module functions and library receivers skip no method, so nothing is marked", async (t) => {
+    const g = await index(t, {
+      "gate.py": "class Gate:\n    def get(self): pass\n    def __init__(self): pass\n",
+      "util.py": "",
+      "app.py": [
+        "import requests",
+        "import util",
+        "class K:",
+        "    def go(self):",
+        "        super().__init__()",
+        "        super().get()",
+        "        util.get()",
+        "        requests.get()",
+      ].join("\n"),
+    });
+    assert.deepEqual(marks(g), []);
   });
 
   test("functions and test-file methods are not candidates, but test callers are linked", async (t) => {

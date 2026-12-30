@@ -159,7 +159,7 @@ const TOOL_TABLE: ToolDef[] = [
   tool({
     name: "impact",
     description:
-      "Code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. depth limits the dependents (summary.depthLimited: there are more further out), not the search for tests (testsTotal, testsTruncated). possibleCallers are inferred by method name when the receiver type is unknown and may be wrong. Call before editing shared code.",
+      "Code graph: blast radius of changing an entity (or a whole file if name is omitted). Follows calls, references, inheritance and implementations backwards plus files importing it, and lists dependents grouped by file, modules touched and the test files that reach it. depth limits the dependents (summary.depthLimited: there are more further out), not the search for tests (testsTotal, testsTruncated). possibleCallers are inferred by method name when the receiver type is unknown and may be wrong; possibleCallers.excluded lists targets whose name is too common or shared to infer, so no callers there proves nothing. Call before editing shared code.",
     schema: ImpactArgsSchema,
     run: async (a, { manager }) => {
       return json(await manager.impact([{ path: a.path, name: a.name }], a.depth ?? 3));
@@ -207,7 +207,7 @@ const TOOL_TABLE: ToolDef[] = [
   tool({
     name: "diff_vs_base",
     description:
-      "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch; an automatic base sharing no history with HEAD is skipped, see base.skipped). Reports files and entities added/removed, entities changed in place (entities.modified: signature or body), entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run (changed tests first, then closest first; testsTotal, testsTruncated: the list is incomplete). Changes outside any entity (imports, top-level constants) and comment-only edits show only as a modified file; a moved entity is removed + added. The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
+      "Code graph: compares the working tree (uncommitted work included) with the merge-base of HEAD and the formal branch (base arg, then CODEGRAPH_BASE_BRANCH, then origin/HEAD, then main/master/develop; no fetch; an automatic base sharing no history with HEAD is skipped, see base.skipped). Reports files and entities added/removed, entities changed in place (entities.modified: signature or body), entities in modified files, edges added/removed, side effects (changed edges whose source file did not change), dependents of removed entities and test files to run (changed tests first, then closest first; testsTotal, testsTruncated: the list is incomplete). Changes outside any entity (imports, top-level constants) and comment-only edits show only as a modified file; a moved entity is removed + added. files.outsideGraph counts files with committed changes that the graph does not cover (uncommitted ones are not counted). The first call per base commit builds a second index (~1 s per 100 files). Call before opening a PR.",
     schema: DiffArgsSchema,
     run: async (a, { manager }) => {
       return json(await manager.diffVsBase(a));
@@ -274,8 +274,8 @@ async function respond(config: Config, name: string, toolArgs: unknown, deps: Se
 }
 
 function hasNoChanges(diff: string): boolean {
-  const { files } = JSON.parse(diff) as { files: Record<string, { total: number }> };
-  return Object.values(files).every((f) => f.total === 0);
+  const { files } = JSON.parse(diff) as { files: Record<string, { total: number } | number> };
+  return Object.values(files).every((f) => (typeof f === "number" ? f : f.total) === 0);
 }
 
 function noticeFor(facts: RootFacts, passed: boolean, unchanged: boolean): string | undefined {

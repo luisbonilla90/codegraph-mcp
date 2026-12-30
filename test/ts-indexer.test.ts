@@ -122,7 +122,7 @@ describe("buildIndex: discovery and structure", () => {
       "test/use.test.ts",
     ]);
     assert.deepEqual(g.stats.skipped, [{ rel: "src/types.d.ts", reason: "declaration" }]);
-    assert.equal(g.generator, "codegraph-builtin/10");
+    assert.equal(g.generator, "codegraph-builtin/11");
     assert.equal(g.repo, "fixture");
   });
 
@@ -439,6 +439,40 @@ describe("buildIndex: MayCall for calls on untyped receivers", () => {
     assert.equal(mayCalls(eight).length, 8);
     assert.ok(mayCalls(eight).every((l) => "candidates" in l && l.candidates === 8));
     assert.deepEqual(mayCalls(index(t, { "src/c.ts": members(9), "src/use.js": caller }).g), []);
+  });
+
+  const marks = (g: BuiltinGraph) => {
+    const { label } = helpers(g);
+    return g.nodes
+      .filter((n) => n.data?.inference !== undefined)
+      .map((n) => `${label(n.id)} ${n.data?.inference}`)
+      .sort();
+  };
+
+  test("a method whose calls are skipped for its name is marked common-name; one nobody calls is not", (t) => {
+    const src = "export class Cache { get() {} set() {} launch() {} }\n";
+    const { g } = index(t, { "src/c.ts": src, "src/use.js": "export function run(x) { x.get(); x.launch(); }\n" });
+    assert.deepEqual(marks(g), ["src/c.ts:Cache.get common-name"]);
+  });
+
+  test("9 candidates mark every one many-candidates, 8 mark none; a common name stays common-name", (t) => {
+    assert.deepEqual(marks(index(t, { "src/c.ts": members(8), "src/use.js": caller }).g), []);
+    assert.deepEqual(
+      marks(index(t, { "src/c.ts": members(9), "src/use.js": caller }).g),
+      Array.from({ length: 9 }, (_, i) => `src/c.ts:C${i}.launch many-candidates`),
+    );
+    const gets = Array.from({ length: 9 }, (_, i) => `export class C${i} { get() {} }\n`).join("");
+    const g = index(t, { "src/c.ts": gets, "src/use.js": "export function run(x) { x.get(); }\n" }).g;
+    assert.deepEqual(new Set(g.nodes.map((n) => n.data?.inference).filter(Boolean)), new Set(["common-name"]));
+  });
+
+  test("no mark without a skipped call: resolved, external, `new`, computed; test-file methods are never marked", (t) => {
+    const { g } = index(t, {
+      "src/c.ts": "export class Cache { get() {} run() { this.get(); } }\n",
+      "test/fake.ts": "export class Fake { set() {} }\n",
+      "src/use.js": 'import y from "pkg";\nexport function run(x) { y.get(); new x.get(); x["get"](); x.set(); }\n',
+    });
+    assert.deepEqual(marks(g), []);
   });
 
   test("members declared in test files are not candidates, but test callers are linked", (t) => {

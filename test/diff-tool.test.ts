@@ -1,7 +1,7 @@
 // diff_vs_base tool: base resolution, the diff of a feature branch plus uncommitted work, notes,
 // error pass-through and logging, on real throwaway git repos with the builtin indexer.
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { chmodSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -146,6 +146,71 @@ describe("diffVsBase", () => {
     const r = await diffVsBase(config, {}, deps);
     assert.deepEqual(r.brokenDependents.items, []);
     assert.ok(!r.notes.some((n) => n.startsWith("brokenDependents")));
+  });
+
+  test("outsideGraph counts committed changes the graph does not cover, and notes it", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("checkout", "-q", "-b", "docs");
+    writeFiles(repo.root, { "README.md": "# y\n", "src/a.ts": "export function a() { return 2; }\n" });
+    repo.commit("md and ts");
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal(r.files.outsideGraph, 1);
+    assert.ok(r.notes.some((n) => n.startsWith("files.outsideGraph: 1 ")));
+    assert.equal(r.truncated, false);
+  });
+
+  test("outsideGraph ignores uncommitted work", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("checkout", "-q", "-b", "wip");
+    writeFiles(repo.root, { "README.md": "# y\n", "notes.txt": "n\n" });
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal(r.files.outsideGraph, 0);
+    assert.ok(!r.notes.some((n) => n.startsWith("files.outsideGraph")));
+  });
+
+  test("outsideGraph: added, removed, changed, mode, symlinks and submodules count once each", async (t) => {
+    const { repo, config, deps } = setup(t);
+    writeFiles(repo.root, { "gone.md": "g\n", "run.sh": "echo\n", "gone.ts": "export const gone = 1;\n" });
+    symlinkSync("gone.md", join(repo.root, "link"));
+    repo.commit("base files");
+    repo.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+    repo.git("commit", "-q", "-m", "submodule");
+    repo.git("checkout", "-q", "-b", "mixed");
+    rmSync(join(repo.root, "gone.md"));
+    rmSync(join(repo.root, "gone.ts")); // covered by the base graph
+    rmSync(join(repo.root, "link"));
+    symlinkSync("README.md", join(repo.root, "link"));
+    chmodSync(join(repo.root, "run.sh"), 0o755);
+    writeFiles(repo.root, { "new.json": "{}\n", "src/new.ts": "export const n = 1;\n" });
+    repo.git("add", "-A", "--", "gone.md", "gone.ts", "link", "run.sh", "new.json", "src/new.ts");
+    repo.git("update-index", "--add", "--cacheinfo", `160000,${"2".repeat(40)},sub`);
+    repo.git("commit", "-q", "-m", "mixed");
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal(r.files.outsideGraph, 5, "gone.md, link, run.sh, new.json, sub");
+  });
+
+  test("outsideGraph counts only the indexed subfolder", async (t) => {
+    const s = setup(t);
+    writeFiles(s.repo.root, { "pkg/x.ts": "export const x = 1;\n", "pkg/x.md": "x\n" });
+    s.repo.commit("pkg");
+    s.repo.git("checkout", "-q", "-b", "sub");
+    writeFiles(s.repo.root, { "README.md": "# y\n", "pkg/x.md": "y\n", "pkg/y.txt": "y\n" });
+    s.repo.commit("docs");
+    const env = { CODEGRAPH_HOME: s.config.homeDir, CODEGRAPH_BACKEND: "none" };
+    const config = resolveConfig(join(s.repo.root, "pkg"), env, os.homedir());
+    assert.equal((await diffVsBase(config, {}, s.deps)).files.outsideGraph, 2);
+  });
+
+  test("outsideGraph is left out, with a note, when a tree cannot be listed", async (t) => {
+    const { repo, config, deps } = setup(t);
+    branchOff(repo);
+    await diffVsBase(config, {}, deps); // caches the base index
+    const tree = repo.git("rev-parse", "main^{tree}").trim();
+    rmSync(join(repo.root, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
+    resetFreshness();
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal("outsideGraph" in r.files, false);
+    assert.ok(r.notes.some((n) => n.startsWith("files.outsideGraph is not available")));
   });
 
   test("on the base branch: only uncommitted work, with a note; dirty reflects the work tree", async (t) => {
