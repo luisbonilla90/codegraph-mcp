@@ -1,5 +1,11 @@
 import { existsSync, statSync } from "node:fs";
-import { ensureIndexDir, indexPathFor, withIndexLock, writeIndex } from "../access/index-access.ts";
+import {
+  ensureIndexDir,
+  indexPathFor,
+  markStateIncomplete,
+  withIndexLock,
+  writeIndex,
+} from "../access/index-access.ts";
 import { withCode } from "../contracts/errors.ts";
 import type { BuiltinGraph, IndexStats } from "../contracts/graph.ts";
 import { buildIndexAsync } from "../engines/indexing/ts-indexer.ts";
@@ -21,11 +27,18 @@ export async function indexWorkTree(config: Config, path: string): Promise<Built
   return graph;
 }
 
-/** Indexes the repo into `output`; the repo's own index is written under the sync lock. */
+/**
+ * Indexes the repo into `output`; the repo's own index is written under the sync lock. It is not loaded into the
+ * store and its state is not recorded, so the next freshness check re-indexes.
+ */
 export async function runIndexer(config: Config, output = indexPathFor(config)): Promise<IndexStats> {
   assertDirectory(config.directory);
   ensureIndexDir(config);
   const build = () => indexWorkTree(config, output);
-  const graph = output === indexPathFor(config) ? await withIndexLock(config, build) : await build();
+  const own = () => {
+    markStateIncomplete(config);
+    return build();
+  };
+  const graph = output === indexPathFor(config) ? await withIndexLock(config, own) : await build();
   return graph.stats;
 }

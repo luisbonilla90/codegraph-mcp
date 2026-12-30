@@ -1,6 +1,6 @@
 # Story 002 — Calibrar `estimate_change` con el historial real
 
-**Estado:** pendiente · **Prioridad:** media (conviene hacerla después de 001) · **Tamaño estimado:** M (≈ 3–5 días)
+**Estado:** pendiente, bloqueada por [009](009-estimate-signals.md) · **Prioridad:** media · **Tamaño estimado:** M (≈ 3–5 días)
 
 ## Historia
 
@@ -10,7 +10,7 @@ para poder confiar en la estimación y no solo en las señales crudas.
 
 ## Contexto
 
-- `estimateChange` (`src/queries.ts`) suma puntos fijos. Las reglas son:
+- `estimateChange` (`src/engines/analysis/queries.ts`) suma puntos fijos. Las reglas son:
 
   | Señal | Puntos |
   |---|---|

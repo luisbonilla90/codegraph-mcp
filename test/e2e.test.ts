@@ -169,7 +169,7 @@ const CALL_FILES = {
 };
 
 /** The server trusts a freshness check for this long (CHECK_INTERVAL_MS). */
-const FRESHNESS_MS = 2000;
+const FRESHNESS_MS = 250;
 
 test("dist is built", () => {
   assert.ok(existsSync(DIST), "run `npm run build` (npm test does it)");
