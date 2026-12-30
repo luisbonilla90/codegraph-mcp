@@ -318,6 +318,16 @@ export class LadybugStore implements GraphStore {
     return rows.map(entity);
   }
 
+  async entitiesIn(repo: string, files: string[]): Promise<EntityRow[]> {
+    const rows = await this.read(
+      repo,
+      `MATCH (n:CodeNode) WHERE n.repo = $repo AND n.file IN $files AND n.kind <> 'File' AND n.kind <> 'Folder'
+       RETURN ${ENTITY_FIELDS} ORDER BY file, startLine, qname, id`,
+      { files },
+    );
+    return rows.map(entity);
+  }
+
   async idsInFiles(repo: string, files: string[]): Promise<string[]> {
     const rows = await this.read(
       repo,

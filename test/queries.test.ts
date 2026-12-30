@@ -51,10 +51,13 @@ class ScriptedReader implements GraphReader, RawQueryPort {
   async entitiesNamed() {
     return [this.opts.target];
   }
-  async fileNode() {
+  async fileNode(): Promise<EntityRow[]> {
     return [];
   }
-  async idsInFiles() {
+  async idsInFiles(_r: string, _files: string[]): Promise<string[]> {
+    return [];
+  }
+  async entitiesIn(_r: string, _files: string[]): Promise<EntityRow[]> {
     return [];
   }
   async neighbors(_r: string, ids: string[], _d: Direction, maxRows: number): Promise<Neighbor[]> {
@@ -427,6 +430,126 @@ describe("complete test lists", () => {
       TARGET,
     );
     assert.deepEqual([viaHelper.total, viaHelper.truncated], [1, true]);
+  });
+});
+
+describe("file targets", () => {
+  const file: EntityRow = { id: "F", kind: "File", file: "src/core/a.ts", qname: "a.ts", loc: 100, module: "src/core" };
+  const entity = (id: string, cc: number, exported: boolean): EntityRow => ({
+    ...target,
+    id,
+    qname: id,
+    cc,
+    exported,
+    loc: 10,
+  });
+  const declared = [entity("t", 25, true), entity("u", 3, true), entity("v", 40, false)];
+
+  class Declaring extends ScriptedReader {
+    asked: string[][] = [];
+    async fileNode() {
+      return [file];
+    }
+    async idsInFiles(_r: string, files: string[]) {
+      return files.includes(file.file) ? [file.id, ...declared.map((e) => e.id)] : [];
+    }
+    async entitiesIn(_r: string, files: string[]) {
+      this.asked.push(files);
+      return declared.filter((e) => files.includes(e.file));
+    }
+  }
+  const reader = () => new Declaring({ target: declared[0], dependents: [dep(1, "src/api")] });
+
+  test("complexity is the maximum and exports are counted over the entities of the file", async () => {
+    const g = reader();
+    const r = await estimateChange(g, "r", [{ path: file.file }]);
+    assert.deepEqual(
+      [r.signals.targets, r.signals.targetLoc, r.signals.maxCyclomatic, r.signals.exportedTargets],
+      [1, 100, 40, 2],
+    );
+    assert.deepEqual(g.asked, [[file.file]]);
+    assert.ok(r.reasons.includes("very complex target (cyclomatic 40)"));
+    assert.ok(r.reasons.includes("exported API used across modules"));
+    assert.deepEqual(
+      r.signals.crossModule,
+      (await estimateChange(g, "r", [{ path: file.file, name: "t" }])).signals.crossModule,
+    );
+  });
+
+  test("a file and one of its own entities count nothing twice", async () => {
+    const r = await estimateChange(reader(), "r", [{ path: file.file }, { path: file.file, name: "t" }]);
+    assert.deepEqual(
+      [r.signals.targets, r.signals.targetLoc, r.signals.maxCyclomatic, r.signals.exportedTargets],
+      [2, 10, 40, 2],
+    );
+  });
+});
+
+describe("hidden coupling against the full lists", () => {
+  const TARGET = [{ path: "src/core/a.ts", name: "f" }];
+  const coupled = (file: string) => [{ file, coChanges: 4 }];
+
+  test("75 dependents: co-change with the last one is not hidden, and impact still caps its list", async () => {
+    const dependents = Array.from({ length: 75 }, (_, i) => dep(100 + i, "src/api"));
+    const last = "src/api/f174.ts";
+    const g = new ScriptedReader({ target, dependents, coupling: coupled(last) });
+    const r = await impact(g, "r", TARGET);
+    assert.equal(r.byFile.length, LIST_CAP);
+    assert.equal(r.summary.files, 75);
+    assert.equal(
+      r.byFile.some((f) => f.file === last),
+      false,
+    );
+    assert.deepEqual((await estimateChange(g, "r", TARGET)).signals.hiddenCoupling, []);
+  });
+
+  test("75 importers: the last one is linked and all of them are counted", async () => {
+    const importers = Array.from({ length: 75 }, (_, i) => ({
+      file: `src/api/i${100 + i}.ts`,
+      isTest: false,
+      testEntry: false,
+    }));
+    const g = new ScriptedReader({ target, dependents: [], importers, coupling: coupled("src/api/i174.ts") });
+    assert.equal((await impact(g, "r", TARGET)).importerFiles.length, LIST_CAP);
+    const e = await estimateChange(g, "r", TARGET);
+    assert.deepEqual(e.signals.hiddenCoupling, []);
+    assert.ok(e.reasons.includes("75 dependent files (>15)"));
+  });
+
+  test("a test found beyond depth is linked, even past the test cap", async () => {
+    const chain: Record<string, EntityRow[]> = {
+      t: [dep(1, "src/api")],
+      d1: [dep(2, "src/api")],
+      d2: Array.from({ length: TEST_CAP + 1 }, (_, i) => dep(1000 + i, "src/api", true)),
+    };
+    class Deep extends ScriptedReader {
+      async neighbors(_r: string, ids: string[]): Promise<Neighbor[]> {
+        return ids.flatMap((id) => (chain[id] ?? []).map((n) => ({ ...n, via: "CALLS" })));
+      }
+    }
+    const g = new Deep({ target, dependents: [], coupling: coupled(`test/t${1000 + TEST_CAP}.ts`) });
+    const e = await estimateChange(g, "r", TARGET, 1);
+    assert.equal(e.testsToRun.length, TEST_CAP);
+    assert.equal(e.testsToRun.includes(`test/t${1000 + TEST_CAP}.ts`), false);
+    assert.deepEqual([e.testsTotal, e.testsTruncated], [TEST_CAP + 1, true]);
+    assert.deepEqual(e.signals.hiddenCoupling, []);
+  });
+
+  test("a reached helper replaced by the entries importing it is linked too", async () => {
+    const helper = { ...dep(1, "test", true), file: "test/helpers.ts", testEntry: false };
+    const chain: Record<string, EntityRow[]> = { t: [dep(2, "src/api")], d2: [helper] };
+    class Helped extends ScriptedReader {
+      async neighbors(_r: string, ids: string[]): Promise<Neighbor[]> {
+        return ids.flatMap((id) => (chain[id] ?? []).map((n) => ({ ...n, via: "CALLS" })));
+      }
+      async importersOf(_r: string, files: string[]) {
+        return files.includes("test/helpers.ts") ? [{ file: "test/a.test.ts", isTest: true, testEntry: true }] : [];
+      }
+    }
+    const coupling = [...coupled("test/helpers.ts"), ...coupled("test/a.test.ts"), ...coupled("docs/x.ts")];
+    const e = await estimateChange(new Helped({ target, dependents: [], coupling }), "r", TARGET, 1);
+    assert.deepEqual(e.testsToRun, ["test/a.test.ts"]);
+    assert.deepEqual(e.signals.hiddenCoupling, coupled("docs/x.ts"));
   });
 });
 

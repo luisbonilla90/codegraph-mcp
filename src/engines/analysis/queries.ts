@@ -297,16 +297,15 @@ export type ImpactResult = {
 };
 
 /**
- * Who depends on the targets: callers/referrers/subclasses (transitive) plus files importing them.
- * `depth` limits what is said about dependents, not the search for tests.
+ * `impact` before its lists are capped (`testsTruncated` only says the search was cut), plus the files
+ * linked to the targets in code: the targets, dependents, importers and every test or helper found.
  */
-export async function impact(
+async function analyze(
   g: GraphReader,
   repo: string,
   targets: Target[],
-  depth = 3,
-  testCap = TEST_CAP,
-): Promise<ImpactResult> {
+  depth: number,
+): Promise<{ full: ImpactResult; linked: Set<string> }> {
   const d = Math.max(1, Math.min(MAX_DEPTH, Math.trunc(depth)));
   const resolved = await resolveTargets(g, repo, targets);
   const seeds = await seedIds(g, repo, resolved);
@@ -342,7 +341,14 @@ export async function impact(
   ].sort(byCodeUnit);
   const byFile = groupByFile(dependents);
   const importOnly = imp.filter((i) => !fileSet.has(i.file)).map((i) => i.file);
-  return {
+  const linked = new Set([
+    ...targetFiles,
+    ...fileSet,
+    ...importOnly,
+    ...reachedTests.map((t) => t.file),
+    ...tests.keys(),
+  ]);
+  const full: ImpactResult = {
     targets: sortRows(resolved),
     summary: {
       directDependents: dependents.filter((r) => r.distance === 1).length,
@@ -354,13 +360,38 @@ export async function impact(
       truncated,
       depthLimited,
     },
-    byFile: byFile.slice(0, LIST_CAP),
-    importerFiles: importOnly.slice(0, LIST_CAP),
-    tests: sortedTests.slice(0, testCap),
+    byFile,
+    importerFiles: importOnly,
+    tests: sortedTests,
     testsTotal: tests.size,
-    testsTruncated: searchCut || tests.size > testCap,
+    testsTruncated: searchCut,
     possibleCallers: await possibleCallers(g, repo, seeds, within),
   };
+  return { full, linked };
+}
+
+function cap(full: ImpactResult, testCap: number): ImpactResult {
+  return {
+    ...full,
+    byFile: full.byFile.slice(0, LIST_CAP),
+    importerFiles: full.importerFiles.slice(0, LIST_CAP),
+    tests: full.tests.slice(0, testCap),
+    testsTruncated: full.testsTruncated || full.testsTotal > testCap,
+  };
+}
+
+/**
+ * Who depends on the targets: callers/referrers/subclasses (transitive) plus files importing them.
+ * `depth` limits what is said about dependents, not the search for tests.
+ */
+export async function impact(
+  g: GraphReader,
+  repo: string,
+  targets: Target[],
+  depth = 3,
+  testCap = TEST_CAP,
+): Promise<ImpactResult> {
+  return cap((await analyze(g, repo, targets, depth)).full, testCap);
 }
 
 export type DependenciesResult = {
@@ -439,26 +470,30 @@ export async function estimateChange(
   targets: Target[],
   depth = 3,
 ): Promise<EstimateResult> {
-  const imp = await impact(g, repo, targets, depth);
+  const { full, linked } = await analyze(g, repo, targets, depth);
+  const imp = cap(full, TEST_CAP);
   const resolved = imp.targets;
   const targetFiles = [...new Set(resolved.map((t) => t.file))];
   const entities = resolved.filter((t) => t.kind !== "File");
   const measured = entities.length > 0 ? entities : resolved;
   const targetLoc = measured.reduce((s, t) => s + (t.loc ?? 0), 0);
-  const maxCyclomatic = Math.max(0, ...resolved.map((t) => t.cc ?? 0));
-  const exportedTargets = resolved.filter((t) => t.exported).length;
+  // A File node has no complexity or exports of its own: a file target is measured by what it declares.
+  const fileTargets = resolved.filter((t) => t.kind === "File").map((t) => t.file);
+  const declared = fileTargets.length > 0 ? await g.entitiesIn(repo, fileTargets) : [];
+  const inspected = [...new Map([...entities, ...declared].map((t) => [t.id, t])).values()];
+  const maxCyclomatic = Math.max(0, ...inspected.map((t) => t.cc ?? 0));
+  const exportedTargets = inspected.filter((t) => t.exported).length;
   const targetModules = new Set(resolved.map((t) => t.module).filter(Boolean));
   const crossModule = imp.summary.modules.filter((m) => !targetModules.has(m));
 
   const { commits, churn } = await g.fileHistory(repo, targetFiles);
 
-  const affected = new Set([...targetFiles, ...imp.byFile.map((g) => g.file), ...imp.importerFiles]);
   const coupling = await g.coChanges(repo, targetFiles, 50);
-  const hiddenCoupling = coupling.filter((r) => !affected.has(r.file)).slice(0, 10);
+  const hiddenCoupling = coupling.filter((r) => !linked.has(r.file)).slice(0, 10);
 
   let score = 0;
   const reasons: string[] = [];
-  const files = imp.summary.files + imp.importerFiles.length;
+  const files = imp.summary.files + imp.summary.importerFiles;
   if (files > 15) {
     score += 3;
     reasons.push(`${files} dependent files (>15)`);
