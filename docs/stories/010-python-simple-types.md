@@ -1,6 +1,6 @@
 # Story 010 — Resolver tipos evidentes en Python
 
-**Estado:** pendiente · **Tipo:** feature · **Prioridad:** 4 · **Tamaño:** L · **Afecta:** indexador Python; mejora `impact`, `tests_for` y `dependencies`
+**Estado:** hecho · **Tipo:** feature · **Prioridad:** 4 · **Tamaño:** L · **Afecta:** indexador Python; mejora `impact`, `tests_for` y `dependencies`
 
 ## Problema
 

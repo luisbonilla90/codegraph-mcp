@@ -1,6 +1,6 @@
 # Story 012 — Errores que digan qué pasó y qué hacer
 
-**Estado:** pendiente · **Tipo:** fix · **Prioridad:** 4 · **Tamaño:** M · **Afecta:** `diff_vs_base`, `File not found`, worktrees, registros
+**Estado:** hecho · **Tipo:** fix · **Prioridad:** 4 · **Tamaño:** M · **Afecta:** `diff_vs_base`, `File not found`, worktrees, registros
 
 ## Problema
 

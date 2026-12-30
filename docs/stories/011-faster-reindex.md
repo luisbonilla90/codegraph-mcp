@@ -1,6 +1,6 @@
 # Story 011 — Acortar el reindexado
 
-**Estado:** pendiente · **Tipo:** performance · **Prioridad:** 5 · **Tamaño:** S (fase 1) + spike de 1 día (fase 2) · **Afecta:** `git.ts`, `sync.ts`, `ladybug.ts`
+**Estado:** hecho · **Tipo:** performance · **Prioridad:** 5 · **Tamaño:** S (fase 1) + spike de 1 día (fase 2) · **Afecta:** `git.ts`, `sync.ts`, `ladybug.ts`
 
 ## Problema
 

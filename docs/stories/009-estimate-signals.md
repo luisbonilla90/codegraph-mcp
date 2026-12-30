@@ -1,6 +1,6 @@
 # Story 009 — Corregir las señales de `estimate_change`
 
-**Estado:** pendiente · **Tipo:** fix · **Prioridad:** 3 · **Tamaño:** M (2 PR) · **Bloquea:** 002 · **Afecta:** `estimate_change`, historial, puerto del almacén
+**Estado:** hecho · **Tipo:** fix · **Prioridad:** 3 · **Tamaño:** M (2 PR) · **Bloquea:** 002 · **Afecta:** `estimate_change`, historial, puerto del almacén
 
 ## Problema
 

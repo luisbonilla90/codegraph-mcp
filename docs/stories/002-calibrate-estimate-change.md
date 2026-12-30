@@ -1,6 +1,6 @@
 # Story 002 — Calibrar `estimate_change` con el historial real
 
-**Estado:** pendiente, bloqueada por [009](009-estimate-signals.md) · **Prioridad:** media · **Tamaño estimado:** M (≈ 3–5 días)
+**Estado:** pendiente ([009](009-estimate-signals.md), que la bloqueaba, está hecha) · **Prioridad:** media · **Tamaño estimado:** M (≈ 3–5 días)
 
 ## Historia
 
