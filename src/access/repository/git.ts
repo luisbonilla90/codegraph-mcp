@@ -154,20 +154,85 @@ export async function gitHead(directory: string): Promise<string | undefined> {
   return (await runGit(directory, ["rev-parse", "HEAD"]))?.trim() || undefined;
 }
 
+type Numstat = { added: string; deleted: string; path: string; from?: string };
+
 /**
- * Parses `git log --numstat --format=@@<hash>\t<unix>\t<author>` output. Paths are relative
- * to `directory` (git `--relative`); `keep` filters to indexed files.
+ * Splits `git log -z --numstat` output into commit headers and file records, newest first.
+ * A record is `added\tdeleted\tpath`; a rename leaves the path empty and is followed by the old
+ * and the new path as two fields of their own, taken here as they are: a path is never read as a
+ * header or a record, whatever it contains.
+ */
+function* logRecords(output: string): Generator<{ header: string } | Numstat> {
+  const fields = output.split("\0");
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].startsWith("@@")) {
+      yield { header: fields[i].slice(2) };
+      continue;
+    }
+    // git puts a newline between a header and the first record of its commit.
+    const m = /^\n?(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]);
+    if (!m) continue;
+    const [, added, deleted, path] = m;
+    if (path) {
+      yield { added, deleted, path };
+      continue;
+    }
+    const from = fields[++i];
+    const to = fields[++i];
+    if (from && to) yield { added, deleted, from, path: to };
+  }
+}
+
+/**
+ * Follows files back through renames while the log is read from newest to oldest. Maps a path, as
+ * of the commit being read, to the name its file has now; null when that file is gone and the name
+ * belongs to another one.
+ */
+function renameTracker() {
+  const names = new Map<string, string | null>();
+  const current = (path: string): string | null => {
+    const name = names.get(path);
+    return name === undefined ? path : name;
+  };
+  /**
+   * Current name of the file a record is about. With no live target, an old name that already leads
+   * to a file keeps doing so: the same rename seen twice (cherry-picked, parallel branches) must
+   * not drop the history before it.
+   */
+  const fileOf = (r: Numstat): string | null =>
+    current(r.path) ?? (r.from === undefined ? null : (names.get(r.from) ?? null));
+  /** Moves to the commits before one that made these renames. */
+  const rewind = (renames: Numstat[]) => {
+    // All targets are resolved from the state before the commit is undone, so swaps work.
+    const olds = renames.map((r) => [r.from as string, fileOf(r)] as const);
+    // Whatever older commits call by a new name is an earlier file, unless renamed from it below.
+    for (const r of renames) names.set(r.path, null);
+    for (const [from, name] of olds) names.set(from, name);
+  };
+  return { fileOf, rewind };
+}
+
+/**
+ * Parses `git log -M -z --numstat --format=@@<hash>\t<unix>\t<author>` output. Paths are relative
+ * to `directory` (git `--relative`). Commits made under earlier names count for the current name of
+ * the file, and `keep` filters on that current name. A pure move (a rename with no line changed)
+ * is no commit of the file and couples it with nothing, but does count towards the size of its
+ * commit: a reorganisation says nothing about coupling.
  */
 export function parseLog(output: string, keep: (path: string) => boolean): Omit<GitHistory, "head"> {
   const files = new Map<string, FileHistory & { authorSet: Set<string> }>();
   const pairs = new Map<string, number>();
-  let commitFiles: string[] = [];
+  const tracker = renameTracker();
+  let renames: Numstat[] = [];
+  /** Kept files of the commit, and among them the ones it changed (not merely moved). */
+  const touched = new Set<string>();
+  const changed = new Set<string>();
   let ts = 0;
   let author = "";
 
   const flush = () => {
-    if (commitFiles.length >= 2 && commitFiles.length <= MAX_FILES_PER_COMMIT_FOR_COUPLING) {
-      const sorted = [...new Set(commitFiles)].sort(byCodeUnit);
+    if (touched.size <= MAX_FILES_PER_COMMIT_FOR_COUPLING) {
+      const sorted = [...changed].sort(byCodeUnit);
       for (let i = 0; i < sorted.length; i++) {
         for (let j = i + 1; j < sorted.length; j++) {
           const key = `${sorted[i]}\u0000${sorted[j]}`;
@@ -175,23 +240,28 @@ export function parseLog(output: string, keep: (path: string) => boolean): Omit<
         }
       }
     }
-    commitFiles = [];
+    tracker.rewind(renames);
+    renames = [];
+    touched.clear();
+    changed.clear();
   };
 
-  for (const line of output.split("\n")) {
-    if (line.startsWith("@@")) {
+  for (const record of logRecords(output)) {
+    if ("header" in record) {
       flush();
-      const [, unix, who] = line.slice(2).split("\t");
+      const [, unix, who] = record.header.split("\t");
       ts = Number(unix) || 0;
       author = who ?? "";
       continue;
     }
-    const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
-    if (!m) continue;
-    const path = m[3];
-    if (!keep(path)) continue;
-    const added = m[1] === "-" ? 0 : Number(m[1]);
-    const deleted = m[2] === "-" ? 0 : Number(m[2]);
+    if (record.from !== undefined) renames.push(record);
+    const path = tracker.fileOf(record);
+    if (path === null || !keep(path)) continue;
+    touched.add(path);
+    if (record.from !== undefined && record.added === "0" && record.deleted === "0") continue;
+    changed.add(path);
+    const added = record.added === "-" ? 0 : Number(record.added);
+    const deleted = record.deleted === "-" ? 0 : Number(record.deleted);
     let f = files.get(path);
     if (!f) {
       f = { commits: 0, churn: 0, authors: 0, lastChange: 0, authorSet: new Set() };
@@ -201,7 +271,6 @@ export function parseLog(output: string, keep: (path: string) => boolean): Omit<
     f.churn += added + deleted;
     f.authorSet.add(author);
     f.lastChange = Math.max(f.lastChange, ts);
-    commitFiles.push(path);
   }
   flush();
 
@@ -230,9 +299,10 @@ export async function readHistory(directory: string, keep: (path: string) => boo
     "--no-textconv",
     "--no-merges",
     "--no-show-signature",
-    "--no-renames",
+    "-M",
     "--relative",
     "--numstat",
+    "-z",
     "--format=@@%H\t%ct\t%ae",
   ]);
   if (log === undefined) return { head, files: new Map(), coChanges: [] };

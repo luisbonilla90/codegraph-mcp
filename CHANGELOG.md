@@ -2,6 +2,9 @@
 
 ## 0.4.0
 
+- Fix: moving a file no longer drops its git history. Renames are followed (`git log -M`), so commits made under earlier
+  names count for the current one; a move with no line changed counts neither as a commit nor for co-change. Paths with
+  spaces, tabs, newlines or non-ASCII characters now get their history too; stores are reloaded once.
 - Python: `x.m()` and `self.a.m()` are `Call` links, no longer only `MayCall`, when the code states the class of the
   receiver (annotation, constructor, `with`), so `impact`, `tests_for` and `dependencies` follow them; existing indexes
   are rebuilt once.
