@@ -1,7 +1,7 @@
 // diff_vs_base tool: base resolution, the diff of a feature branch plus uncommitted work, notes,
 // error pass-through and logging, on real throwaway git repos with the builtin indexer.
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { chmodSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -99,7 +99,8 @@ describe("diffVsBase", () => {
     });
     repo.commit("tests");
     const r = await diffVsBase(config, {}, deps);
-    assert.deepEqual(r.testsToRun, ["tests/a.test.ts", "tests/new.test.ts", "tests/old.test.ts"]);
+    // Changed tests first, then the ones reaching the change, closest first.
+    assert.deepEqual(r.testsToRun, ["tests/new.test.ts", "tests/old.test.ts", "tests/a.test.ts"]);
 
     // 52 changed files: z-named tests sort after the cap, yet are still included.
     repo.git("checkout", "-q", "-b", "wide2");
@@ -112,7 +113,8 @@ describe("diffVsBase", () => {
     assert.ok(w.notes.some((n) => n.startsWith("testsToRun is computed from the first 50 of ")));
     assert.ok(w.testsToRun?.includes("tests/zz.test.ts"));
     assert.ok(w.testsToRun?.includes("tests/new.test.ts"));
-    assert.deepEqual(w.testsToRun, [...(w.testsToRun ?? [])].sort());
+    assert.deepEqual(w.testsToRun, ["tests/new.test.ts", "tests/old.test.ts", "tests/zz.test.ts", "tests/a.test.ts"]);
+    assert.equal(w.testsTruncated, true, "targets were capped");
   });
 
   test("an entity edited in place is reported as modified", async (t) => {
@@ -144,6 +146,71 @@ describe("diffVsBase", () => {
     const r = await diffVsBase(config, {}, deps);
     assert.deepEqual(r.brokenDependents.items, []);
     assert.ok(!r.notes.some((n) => n.startsWith("brokenDependents")));
+  });
+
+  test("outsideGraph counts committed changes the graph does not cover, and notes it", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("checkout", "-q", "-b", "docs");
+    writeFiles(repo.root, { "README.md": "# y\n", "src/a.ts": "export function a() { return 2; }\n" });
+    repo.commit("md and ts");
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal(r.files.outsideGraph, 1);
+    assert.ok(r.notes.some((n) => n.startsWith("files.outsideGraph: 1 ")));
+    assert.equal(r.truncated, false);
+  });
+
+  test("outsideGraph ignores uncommitted work", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("checkout", "-q", "-b", "wip");
+    writeFiles(repo.root, { "README.md": "# y\n", "notes.txt": "n\n" });
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal(r.files.outsideGraph, 0);
+    assert.ok(!r.notes.some((n) => n.startsWith("files.outsideGraph")));
+  });
+
+  test("outsideGraph: added, removed, changed, mode, symlinks and submodules count once each", async (t) => {
+    const { repo, config, deps } = setup(t);
+    writeFiles(repo.root, { "gone.md": "g\n", "run.sh": "echo\n", "gone.ts": "export const gone = 1;\n" });
+    symlinkSync("gone.md", join(repo.root, "link"));
+    repo.commit("base files");
+    repo.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+    repo.git("commit", "-q", "-m", "submodule");
+    repo.git("checkout", "-q", "-b", "mixed");
+    rmSync(join(repo.root, "gone.md"));
+    rmSync(join(repo.root, "gone.ts")); // covered by the base graph
+    rmSync(join(repo.root, "link"));
+    symlinkSync("README.md", join(repo.root, "link"));
+    chmodSync(join(repo.root, "run.sh"), 0o755);
+    writeFiles(repo.root, { "new.json": "{}\n", "src/new.ts": "export const n = 1;\n" });
+    repo.git("add", "-A", "--", "gone.md", "gone.ts", "link", "run.sh", "new.json", "src/new.ts");
+    repo.git("update-index", "--add", "--cacheinfo", `160000,${"2".repeat(40)},sub`);
+    repo.git("commit", "-q", "-m", "mixed");
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal(r.files.outsideGraph, 5, "gone.md, link, run.sh, new.json, sub");
+  });
+
+  test("outsideGraph counts only the indexed subfolder", async (t) => {
+    const s = setup(t);
+    writeFiles(s.repo.root, { "pkg/x.ts": "export const x = 1;\n", "pkg/x.md": "x\n" });
+    s.repo.commit("pkg");
+    s.repo.git("checkout", "-q", "-b", "sub");
+    writeFiles(s.repo.root, { "README.md": "# y\n", "pkg/x.md": "y\n", "pkg/y.txt": "y\n" });
+    s.repo.commit("docs");
+    const env = { CODEGRAPH_HOME: s.config.homeDir, CODEGRAPH_BACKEND: "none" };
+    const config = resolveConfig(join(s.repo.root, "pkg"), env, os.homedir());
+    assert.equal((await diffVsBase(config, {}, s.deps)).files.outsideGraph, 2);
+  });
+
+  test("outsideGraph is left out, with a note, when a tree cannot be listed", async (t) => {
+    const { repo, config, deps } = setup(t);
+    branchOff(repo);
+    await diffVsBase(config, {}, deps); // caches the base index
+    const tree = repo.git("rev-parse", "main^{tree}").trim();
+    rmSync(join(repo.root, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
+    resetFreshness();
+    const r = await diffVsBase(config, {}, deps);
+    assert.equal("outsideGraph" in r.files, false);
+    assert.ok(r.notes.some((n) => n.startsWith("files.outsideGraph is not available")));
   });
 
   test("on the base branch: only uncommitted work, with a note; dirty reflects the work tree", async (t) => {
@@ -185,6 +252,7 @@ describe("diffVsBase", () => {
     branchOff(repo);
     const r = await diffVsBase(config, {}, deps);
     assert.equal("testsToRun" in r, false);
+    assert.equal("testsTotal" in r || "testsTruncated" in r, false);
     assert.equal(r.notes[0], "Graph store disabled (CODEGRAPH_BACKEND=none): testsToRun is not available.");
     assert.match(r.notes[1], /^brokenDependents over-reports/);
     assert.deepEqual(r.files.added.items, ["src/c.ts"]);
@@ -231,6 +299,59 @@ describe("diffVsBase", () => {
     assert.equal(r.truncated, true);
     assert.ok(r.notes.some((n) => n.startsWith("Some lists are capped")));
     assert.ok(r.notes.some((n) => n.startsWith("testsToRun is computed from the first 50 of 52")));
+  });
+
+  const importing = (names: string[]) =>
+    Object.fromEntries(names.map((n) => [n, "import { a } from '../src/a';\nexport const x = a();\n"]));
+  const numbered = (n: number) => Array.from({ length: n }, (_, i) => `tests/n${String(i).padStart(3, "0")}.test.ts`);
+
+  /** `count` tests on main that import src/a.ts (plus tests/a.test.ts), then a branch editing src/a.ts. */
+  function manyTests(t: T, count: number) {
+    const s = setup(t);
+    writeFiles(s.repo.root, importing(numbered(count - 1)));
+    s.repo.commit("many tests");
+    s.repo.git("checkout", "-q", "-b", "edit");
+    writeFiles(s.repo.root, { "src/a.ts": "export function a() { return 9; }\n" });
+    s.repo.commit("edit");
+    return s;
+  }
+
+  test("75 tests reaching a change are all listed by the four tools", async (t) => {
+    const { config, deps } = manyTests(t, 75);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse((await callTool(config, name, args, deps)).content[0].text);
+    const d = await call("diff_vs_base", {});
+    assert.deepEqual([d.testsToRun.length, d.testsTotal, d.testsTruncated, d.truncated], [75, 75, false, false]);
+    const i = await call("impact", { path: "src/a.ts" });
+    assert.deepEqual([i.tests.length, i.testsTotal, i.testsTruncated], [75, 75, false]);
+    const e = await call("estimate_change", { targets: [{ path: "src/a.ts" }] });
+    assert.deepEqual([e.testsToRun.length, e.testsTotal, e.testsTruncated], [75, 75, false]);
+    const f = await call("tests_for", { path: "src/a.ts" });
+    assert.deepEqual([f.tests.length, f.total, f.truncated], [75, 75, false]);
+  });
+
+  test("201 tests: 200 are listed, with the total, the cut mark and the note", async (t) => {
+    const { config, deps, records } = manyTests(t, 201);
+    const r = await diffVsBase(config, {}, deps);
+    assert.deepEqual([r.testsToRun?.length, r.testsTotal, r.testsTruncated, r.truncated], [200, 201, true, true]);
+    assert.ok(r.notes.some((n) => n.startsWith("Some lists are capped")));
+    assert.equal(records.find((x) => x.event === "diff")?.fields.truncated, true);
+  });
+
+  test("changed tests are always in testsToRun, even past the cap", async (t) => {
+    const { repo, config, deps } = manyTests(t, 200);
+    // Sorts after every other test, and only imports nothing that changed.
+    writeFiles(repo.root, { "tests/zz.test.ts": "export const z = 1;\n" });
+    const one = await diffVsBase(config, {}, deps);
+    assert.equal(one.testsToRun?.[0], "tests/zz.test.ts", "changed tests come first");
+    assert.deepEqual([one.testsToRun?.length, one.testsTotal, one.testsTruncated], [200, 201, true]);
+    const changed = numbered(201).map((n) => n.replace("/n", "/y"));
+    writeFiles(repo.root, importing(changed));
+    resetFreshness();
+    const all = await diffVsBase(config, {}, deps);
+    assert.deepEqual(all.testsToRun, [...changed, "tests/zz.test.ts"]);
+    assert.equal(all.testsTruncated, true);
+    assert.equal(all.truncated, true);
   });
 
   test("testsToRun does not depend on maxItems", async (t) => {
@@ -348,6 +469,27 @@ describe("diff_vs_base tool", () => {
     repo.git("checkout", "-q", "--orphan", "island");
     repo.commit("island");
     assert.match(await message({ base: "main" }), /share no history/);
+  });
+
+  test("a base without common history is skipped: base.skipped and a note naming both", async (t) => {
+    const { repo, config, deps } = setup(t);
+    repo.git("branch", "-m", "main", "master");
+    repo.git("checkout", "-q", "--orphan", "island");
+    repo.git("update-ref", "refs/remotes/origin/main", repo.commit("island"));
+    repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    repo.git("checkout", "-q", "-f", "master");
+    const r = await diffVsBase(config, {}, deps);
+    assert.deepEqual([r.base.ref, r.base.skipped], ["master", ["origin/main"]]);
+    assert.equal(
+      r.notes[0],
+      "Compared with 'master': HEAD shares no history with 'origin/main' (skipped). Pass base or set CODEGRAPH_BASE_BRANCH to compare with another.",
+    );
+    await assert.rejects(diffVsBase(config, { base: "origin/main" }, deps), /'origin\/main' share no history/);
+  });
+
+  test("a base that needed no fallback has no skipped field", async (t) => {
+    const { config, deps } = setup(t);
+    assert.equal("skipped" in (await diffVsBase(config, {}, deps)).base, false);
   });
 
   test("outside a git repository", async (t) => {

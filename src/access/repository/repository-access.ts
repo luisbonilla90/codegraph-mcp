@@ -129,6 +129,21 @@ export function readCommit(directory: string, sha: string): CommitSources {
   return commitSources(directory, entries, read);
 }
 
+/**
+ * Paths added, removed or changed (content or mode) between two tree listings: files, symlinks and
+ * submodules alike, each once. No file is read.
+ */
+export function changedPaths(base: TreeEntry[], head: TreeEntry[]): string[] {
+  const key = (e: TreeEntry) => `${e.mode} ${e.sha}`;
+  const before = new Map(base.map((e) => [e.path, key(e)]));
+  const changed: string[] = [];
+  for (const e of head) {
+    if (before.get(e.path) !== key(e)) changed.push(e.path);
+    before.delete(e.path);
+  }
+  return [...changed, ...before.keys()];
+}
+
 function holdsBlob(path: string, sha: string): boolean {
   try {
     return gitBlobSha(readFileSync(path), sha.length) === sha;
@@ -142,8 +157,11 @@ function holdsBlob(path: string, sha: string): boolean {
  * untracked, modified (blob hash vs HEAD), replaced by a symlink, or deleted. Hashes in-process;
  * no git status/diff. Also true when the commit's tree cannot be listed or a file cannot be read.
  */
-export function workTreeDirty(config: Config, headSha: string): boolean {
-  const entries = listTree(config.directory, headSha);
+export function workTreeDirty(
+  config: Config,
+  headSha: string,
+  entries: TreeEntry[] | undefined = listTree(config.directory, headSha),
+): boolean {
   if (!entries) return true;
   const tracked = new Map(entries.map((e) => [e.path, e]));
   const walked = walkSources(config.directory);

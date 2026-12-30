@@ -29,4 +29,4 @@ install-hooks: .git/hooks/pre-commit ## Install pre-commit hooks
 package: dist/index.js ## Package using tsup
 
 dist/index.js: $(shell find src -name '*.ts') package.json tsconfig.json tsup.config.ts
-	bun run tsup
+	npm run build

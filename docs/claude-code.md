@@ -23,15 +23,20 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
 
 - **Planning a feature or bugfix**: call `estimate_change` with the entities/files you expect to touch.
   Report its size, reasons and `crossModule`/`hiddenCoupling` signals in the plan. Treat the S/M/L/XL
-  size as a rough guide; the signals carry the real information.
+  size as a rough guide; the signals carry the real information. For a file target (no `name`),
+  `maxCyclomatic` and `exportedTargets` describe the entities it declares.
 - **Before editing a function, class or shared file**: call `impact` (default depth 3). If dependents
   live in other modules or the target is exported, check those call sites before changing signatures.
 - **Locating code**: prefer `find_entity` over grep for symbol lookups; use `dependencies` to see what a
   function relies on before moving or rewriting it.
-- **After the change**: run the tests listed by `tests_for` / `estimate_change.testsToRun` first.
+- **After the change**: run the tests listed by `tests_for` / `estimate_change.testsToRun` first. Tests are searched
+  at any distance and listed closest first (up to 200); with `truncated` / `testsTruncated` the list is incomplete, so
+  run the whole suite before trusting it. `impact.summary.depthLimited` means there are dependents beyond `depth`.
 - **Before opening a PR (or to review a branch)**: call `diff_vs_base`; check `brokenDependents` and
   `edges.sideEffects` first, then the `entities.modified` with `change: "signature"` (call `impact` on them), then run
-  `testsToRun`.
+  `testsToRun`. `files.outsideGraph` above 0 means that many committed files changed that the graph does not cover
+  (docs, config, other languages, skipped sources, submodule pointers): review them by hand. Uncommitted changes to such
+  files are not counted.
 - **Branches in other git worktrees**: pass `worktree` (absolute path of the worktree) to any codegraph tool. Each
   answer starts with a `codegraph: {...}` line naming the root, branch and commit examined: check it. Without
   `worktree` only the configured root is examined; without that line, the worktree was not examined.
@@ -41,8 +46,16 @@ and co-change) is available through the `codegraph` MCP tools. It re-indexes its
   parameter) is linked by name alone as `MayCall`: `impact` lists those callers apart, in `possibleCallers`, one item
   per caller and line (`calls` holds the methods it may reach; production code before tests), and they may be wrong, so
   check the call site. Calls into libraries, calls to standard JavaScript or Python method names
-  (Python dunders too) and calls with more than 8 candidates have no edge, so treat "no dependents" as "none found", not proof. Python v1 has no type inference (`x.m()`, `self.a.m()` and calls on
-  parameters only get `MayCall`), does not follow re-exports through `__init__.py`, skips calls in default arguments and
+  (Python dunders too) and calls with more than 8 candidates have no edge, so treat "no dependents" as "none found", not proof.
+  When such a call exists, the methods of that name are marked (`Method` property `inference`: `common-name` or
+  `many-candidates`) and `impact` lists the marked targets in `possibleCallers.excluded` (`name`, `file`, `reason`; for a
+  class or file target, the methods in it): for those, no `possibleCallers` does not mean nobody calls, so search the call
+  sites. A method without the mark had no call skipped for its name. Python v1 has no type inference: `x.m()` and `self.a.m()` are `Call` only
+  when the code states the class (an annotation such as `x: Gate` or `Optional[Gate]`, `x = Gate()`, `with Gate() as x`
+  when `__enter__` returns `self`, `self.a = Gate()` or an annotated parameter, `Gate().m()`). A name or attribute with
+  two types, or bound in a way that is not understood, stays untyped and its calls only get `MayCall`; return types,
+  generics, protocols, `isinstance` and assignments to an attribute from outside its class are not read. Python v1 also
+  does not follow re-exports through `__init__.py`, skips calls in default arguments and
   class-base expressions, resolves imports only from the repo root and `src/` (other roots, e.g. `src/python/`, show
   up as external), does not bind `__all__` or star-import names, skips `.pyi` and ignores dynamic calls. Test files:
   `test_*.py` and `*_test.py` are entries for `tests_for`; `conftest.py` and helpers are not. A reached helper is
@@ -103,4 +116,5 @@ Caveats when reading these metrics:
 - `MAY_CALL` is inferred by name: `fanIn`/`fanOut`, `dependencies`, `tests_for`, `diff_vs_base` and the
   `estimate_change` score ignore it.
 - The dead-code list is candidates only: exported API and dynamic use are not edges, and calls on values of unknown
-  type are only guessed (not for standard method names, more than 8 candidates, or destructured methods).
+  type are only guessed (not for standard method names, more than 8 candidates, or destructured methods; `n.inference`
+  is set on methods that had a call skipped for the first two reasons).

@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import lbug from "@ladybugdb/core";
+import { type ErrorCode, withCode } from "../../contracts/errors.ts";
 import {
   CODE_EDGES,
   type Direction,
   type EntityRow,
+  type ExcludedTarget,
   type GraphStore,
   type Neighbor,
   type PossibleCaller,
@@ -29,7 +31,7 @@ import { assertSafeReadQuery } from "./query-guard.ts";
 //
 // Schema (single node table: filter on kind, no per-kind labels):
 //   (:CodeNode {id, repo, kind, name, qname, file, module, startLine, endLine, loc, cc, fanIn,
-//               fanOut, exported, isTest, sha, external, commits, churn, authors, lastChange, extra})
+//               fanOut, exported, isTest, sha, external, commits, churn, authors, lastChange, inference, extra})
 //   (:CodeRepo {id, path, head, generator, loadedAt, stats})
 //   one REL table per type (CONTAINS also from CodeRepo); columns count, line, jsx, `new`,
 //   usage, dynamic, typeOnly, candidates, extra. `extra` holds any other scalar property as JSON.
@@ -60,6 +62,7 @@ const NODE_COLUMNS: [string, string, ColumnType][] = [
   ["churn", "churn", "INT64"],
   ["authors", "authors", "INT64"],
   ["lastChange", "lastChange", "INT64"],
+  ["inference", "inference", "STRING"],
 ];
 
 const REL_COLUMNS: [string, string, ColumnType][] = [
@@ -84,6 +87,7 @@ export const MAX_DB_BYTES = 2 ** 34;
 const BUILD_PREFIX = ".build-";
 const BATCH = 5000;
 const DEFAULT_TIMEOUT_MS = 15_000;
+const WRITE_REFUSED = "Cannot execute write operations in a read-only query";
 
 function fits(v: unknown, t: ColumnType): boolean {
   if (t === "STRING") return typeof v === "string";
@@ -119,7 +123,7 @@ const castMap = (cols: [string, string, ColumnType][]) =>
 const ENTITY_FIELDS =
   "n.id AS id, n.kind AS kind, n.file AS file, coalesce(n.qname, n.name) AS qname, n.startLine AS startLine, " +
   "n.endLine AS endLine, n.loc AS loc, n.cc AS cc, n.exported AS exported, n.fanIn AS fanIn, n.fanOut AS fanOut, " +
-  "n.isTest AS isTest, coalesce(n.testEntry, n.isTest) AS testEntry, n.module AS module";
+  "n.isTest AS isTest, coalesce(n.testEntry, n.isTest) AS testEntry, n.module AS module, n.inference AS inference";
 
 /** Maps column names back to the shared EntityRow shape. */
 function entity(r: Row): EntityRow {
@@ -160,6 +164,15 @@ async function drain(r: InstanceType<typeof lbug.QueryResult>, maxRows: number):
     return out;
   } finally {
     r.close();
+  }
+}
+
+/** Runs a step of a raw query, coding what it throws; the error's class and message are kept. */
+async function coded<T>(code: () => ErrorCode, step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    throw withCode(code(), error);
   }
 }
 
@@ -307,6 +320,16 @@ export class LadybugStore implements GraphStore {
     return rows.map(entity);
   }
 
+  async entitiesIn(repo: string, files: string[]): Promise<EntityRow[]> {
+    const rows = await this.read(
+      repo,
+      `MATCH (n:CodeNode) WHERE n.repo = $repo AND n.file IN $files AND n.kind <> 'File' AND n.kind <> 'Folder'
+       RETURN ${ENTITY_FIELDS} ORDER BY file, startLine, qname, id`,
+      { files },
+    );
+    return rows.map(entity);
+  }
+
   async idsInFiles(repo: string, files: string[]): Promise<string[]> {
     const rows = await this.read(
       repo,
@@ -347,6 +370,19 @@ export class LadybugStore implements GraphStore {
       maxRows,
     );
     return rows as PossibleCaller[];
+  }
+
+  async excludedFromInference(repo: string, ids: string[]): Promise<ExcludedTarget[]> {
+    const fields = "n.file AS file, coalesce(n.qname, n.name) AS name, n.inference AS reason";
+    const rows = await this.read(
+      repo,
+      `MATCH (n:CodeNode) WHERE n.id IN $ids AND n.repo = $repo AND n.inference IS NOT NULL RETURN ${fields}
+       UNION
+       MATCH (c:CodeNode)-[:CONTAINS]->(n:CodeNode)
+       WHERE c.id IN $ids AND c.kind = 'Class' AND n.repo = $repo AND n.inference IS NOT NULL RETURN ${fields}`,
+      { ids },
+    );
+    return rows as ExcludedTarget[];
   }
 
   async importersOf(
@@ -410,13 +446,27 @@ export class LadybugStore implements GraphStore {
   async rawQuery(repo: string, query: string, params: Row, options: ReadOptions): Promise<Row[]> {
     assertSafeReadQuery(query);
     return this.withReader(repo, async (conn) => {
-      const st = await conn.prepare(query);
-      if (!st.isSuccess()) throw new Error(st.getErrorMessage());
-      if (!st.isReadOnly()) throw new Error("Cannot execute write operations in a read-only query");
-      conn.setQueryTimeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-      const res = await conn.execute(st, { ...params, repo } as unknown as Record<string, never>);
-      const r = Array.isArray(res) ? res[res.length - 1] : res;
-      return drain(r, options.maxRows ?? 500);
+      const st = await coded(
+        () => "parse",
+        async () => {
+          const prepared = await conn.prepare(query);
+          if (!prepared.isSuccess()) throw new Error(prepared.getErrorMessage());
+          return prepared;
+        },
+      );
+      if (!st.isReadOnly()) throw withCode("guard", new Error(WRITE_REFUSED));
+      const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      conn.setQueryTimeout(timeoutMs);
+      const t0 = performance.now();
+      // The engine does not type its errors: one raised after the whole timeout is the timeout.
+      return coded(
+        () => (performance.now() - t0 >= timeoutMs ? "timeout" : "engine"),
+        async () => {
+          const res = await conn.execute(st, { ...params, repo } as unknown as Record<string, never>);
+          const r = Array.isArray(res) ? res[res.length - 1] : res;
+          return drain(r, options.maxRows ?? 500);
+        },
+      );
     });
   }
 

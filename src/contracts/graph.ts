@@ -13,6 +13,12 @@ export type GraphNode = {
 export type GraphLink = { source_id: string; target_id: string; type?: string; data?: unknown };
 export type Graph = { nodes: GraphNode[]; links: GraphLink[] };
 
+/**
+ * Why a method gets no MayCall link although an unresolved call used its name: the name is one of the
+ * standard library (Python dunders included), or too many methods share it. Absent: no call was skipped.
+ */
+export type InferenceSkip = "common-name" | "many-candidates";
+
 export type Entity = { name: string; type?: string; start?: number; end?: number };
 export type EntityRef = Entity & { file?: string };
 export type Relationship = { type?: string; source: EntityRef; target: EntityRef; data?: unknown };

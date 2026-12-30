@@ -6,6 +6,7 @@ import { storeKey } from "../src/access/graph-store/stores.ts";
 import type {
   Direction,
   EntityRow,
+  ExcludedTarget,
   GraphReader,
   Neighbor,
   PossibleCaller,
@@ -15,10 +16,12 @@ import type {
 import {
   LIST_CAP,
   MAX_VISITED,
+  TEST_CAP,
   cypherRead,
   estimateChange,
   findEntity,
   impact,
+  testsFor,
 } from "../src/engines/analysis/queries.ts";
 
 /** Reader answering from a script: dependents of the target, importers, history, coupling. */
@@ -33,6 +36,7 @@ class ScriptedReader implements GraphReader, RawQueryPort {
     coupling?: { file: string; coChanges: number }[];
     byName?: EntityRow[];
     possible?: PossibleCaller[];
+    excluded?: ExcludedTarget[];
   };
   constructor(opts: ScriptedReader["opts"]) {
     this.opts = opts;
@@ -49,10 +53,13 @@ class ScriptedReader implements GraphReader, RawQueryPort {
   async entitiesNamed() {
     return [this.opts.target];
   }
-  async fileNode() {
+  async fileNode(): Promise<EntityRow[]> {
     return [];
   }
-  async idsInFiles() {
+  async idsInFiles(_r: string, _files: string[]): Promise<string[]> {
+    return [];
+  }
+  async entitiesIn(_r: string, _files: string[]): Promise<EntityRow[]> {
     return [];
   }
   async neighbors(_r: string, ids: string[], _d: Direction, maxRows: number): Promise<Neighbor[]> {
@@ -61,6 +68,11 @@ class ScriptedReader implements GraphReader, RawQueryPort {
   }
   async possibleCallers(_r: string, ids: string[], maxRows: number) {
     return (this.opts.possible ?? []).filter((c) => ids.includes(c.targetId)).slice(0, maxRows);
+  }
+  asksExcluded: string[] = [];
+  async excludedFromInference(_r: string, ids: string[]) {
+    this.asksExcluded = ids;
+    return this.opts.excluded ?? [];
   }
   async importersOf(_r: string, files: string[]) {
     return files.includes(this.opts.target.file) ? (this.opts.importers ?? []) : [];
@@ -221,7 +233,8 @@ describe("test lists", () => {
     }
     const g = new Chain({ target, dependents: [helper, dep(2, "test", true)] });
     const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "f" }]);
-    assert.deepEqual(r.tests, ["a.test.ts", "test/t2.ts"]);
+    // t2 is a direct dependent; a.test.ts is two import hops past the helper.
+    assert.deepEqual(r.tests, ["test/t2.ts", "a.test.ts"]);
     assert.equal(r.summary.testFiles, 2);
   });
 
@@ -239,6 +252,341 @@ describe("test lists", () => {
     const g = new Imports({ target, dependents: [conftest, used] });
     const r = await impact(g, "r", [{ path: "src/core/a.ts", name: "f" }]);
     assert.deepEqual(r.tests, ["tests/conftest.py", "tests/test_a.py"]);
+  });
+});
+
+describe("targets excluded from inference", () => {
+  const TARGET = [{ path: "src/core/a.ts", name: "f" }];
+  const item = (i: number): ExcludedTarget => ({
+    name: `C${String(i).padStart(2, "0")}.get`,
+    file: "src/core/a.ts",
+    reason: "common-name",
+  });
+  const run = (excluded: ExcludedTarget[]) =>
+    impact(new ScriptedReader({ target, dependents: [], excluded }), "r", TARGET);
+
+  test("omitted when there are none", async () => {
+    assert.equal("excluded" in (await run([])).possibleCallers, false);
+  });
+
+  test("listed by file then name, asked for the targets only", async () => {
+    const other: ExcludedTarget = { name: "z", file: "src/a.ts", reason: "many-candidates" };
+    const g = new ScriptedReader({ target, dependents: [dep(1, "src/api")], excluded: [item(2), item(1), other] });
+    const r = await impact(g, "r", TARGET);
+    assert.deepEqual(r.possibleCallers.excluded, { total: 3, truncated: false, items: [other, item(1), item(2)] });
+    assert.deepEqual(g.asksExcluded, ["t"]);
+  });
+
+  test("capped like the other lists, and says so", async () => {
+    const r = await run(Array.from({ length: LIST_CAP + 1 }, (_, i) => item(i)));
+    const { excluded } = r.possibleCallers;
+    assert.deepEqual([excluded?.total, excluded?.truncated, excluded?.items.length], [LIST_CAP + 1, true, LIST_CAP]);
+    assert.equal(r.possibleCallers.truncated, false);
+  });
+});
+
+describe("complete test lists", () => {
+  const TARGET = [{ path: "src/core/a.ts", name: "f" }];
+  type Importer = { file: string; isTest: boolean; testEntry: boolean };
+
+  /** Reader over a call graph given as `id -> direct dependents` (the target is "t"). */
+  class Layered extends ScriptedReader {
+    edges: Record<string, EntityRow[]>;
+    imports: Record<string, Importer[]>;
+    asked: string[] = [];
+    constructor(edges: Record<string, EntityRow[]>, imports: Record<string, Importer[]> = {}) {
+      super({ target, dependents: [] });
+      this.edges = edges;
+      this.imports = imports;
+    }
+    async neighbors(_r: string, ids: string[], _d: Direction, maxRows: number): Promise<Neighbor[]> {
+      return ids.flatMap((id) => (this.edges[id] ?? []).map((n) => ({ ...n, via: "CALLS" }))).slice(0, maxRows);
+    }
+    async possibleCallers(_r: string, ids: string[]) {
+      this.asked = ids;
+      return [];
+    }
+    async importersOf(_r: string, files: string[]) {
+      return files.flatMap((f) => this.imports[f] ?? []);
+    }
+  }
+
+  const node = (id: string, file: string, isTest = false): EntityRow => ({
+    id,
+    kind: "Function",
+    file,
+    qname: id,
+    module: file.split("/")[0],
+    isTest,
+    testEntry: isTest,
+  });
+  const prod = (i: number) => node(`p${i}`, `src/p${i}.ts`);
+  const spec = (i: number | string) => node(`s${i}`, `test/s${i}.test.ts`, true);
+  const specs = (n: number) => Array.from({ length: n }, (_, i) => spec(String(i).padStart(3, "0")));
+  /** t <- p1 <- ... <- p{n} <- last */
+  const chain = (n: number, last: EntityRow[]) => {
+    const ids = ["t", ...Array.from({ length: n }, (_, i) => `p${i + 1}`)];
+    return Object.fromEntries(ids.map((id, i) => [id, i < n ? [prod(i + 1)] : last]));
+  };
+  const all = async (g: GraphReader, depth?: number) => ({
+    impact: await impact(g, "r", TARGET, depth),
+    estimate: await estimateChange(g, "r", TARGET, depth),
+    testsFor: await testsFor(g, "r", TARGET),
+  });
+
+  test("75 tests are all listed", async () => {
+    const r = await all(new Layered({ t: specs(75) }));
+    assert.equal(r.impact.tests.length, 75);
+    assert.deepEqual([r.impact.testsTotal, r.impact.testsTruncated, r.impact.summary.testFiles], [75, false, 75]);
+    assert.deepEqual([r.estimate.testsToRun.length, r.estimate.testsTotal, r.estimate.testsTruncated], [75, 75, false]);
+    assert.deepEqual([r.testsFor.tests.length, r.testsFor.total, r.testsFor.truncated], [75, 75, false]);
+  });
+
+  test("201 tests: 200 are listed, with the total and the cut mark", async () => {
+    const r = await all(new Layered({ t: specs(TEST_CAP + 1) }));
+    assert.equal(TEST_CAP, 200);
+    assert.deepEqual([r.impact.tests.length, r.impact.testsTotal, r.impact.testsTruncated], [200, 201, true]);
+    assert.equal(r.impact.summary.truncated, false);
+    assert.deepEqual(
+      [r.estimate.testsToRun.length, r.estimate.testsTotal, r.estimate.testsTruncated],
+      [200, 201, true],
+    );
+    assert.deepEqual([r.testsFor.tests.length, r.testsFor.total, r.testsFor.truncated], [200, 201, true]);
+    const exact = await testsFor(new Layered({ t: specs(TEST_CAP) }), "r", TARGET);
+    assert.deepEqual([exact.total, exact.truncated], [200, false]);
+  });
+
+  test("closest tests first, then by path in code-unit order; a cut drops the farthest", async () => {
+    const near = [spec("b"), spec("a"), spec("B")];
+    const r = await testsFor(new Layered({ t: [prod(1), ...near], p1: [spec("0")] }), "r", TARGET);
+    assert.deepEqual(r.tests, ["test/sB.test.ts", "test/sa.test.ts", "test/sb.test.ts", "test/s0.test.ts"]);
+    const cut = await testsFor(new Layered({ t: [prod(1), ...specs(TEST_CAP)], p1: [spec("-far")] }), "r", TARGET);
+    assert.equal(cut.tests.includes("test/s-far.test.ts"), false);
+    assert.deepEqual([cut.total, cut.truncated], [201, true]);
+  });
+
+  test("direct importers count as distance 1; an entry replacing a helper adds its import hops", async () => {
+    const helper = { ...node("h", "test/h.ts", true), testEntry: false };
+    const entry = (file: string) => ({ file, isTest: true, testEntry: true });
+    const g = new Layered(
+      { t: [prod(1), helper], p1: [spec("a")] },
+      {
+        "test/h.ts": [{ file: "test/h2.ts", isTest: true, testEntry: false }, entry("test/one-hop.test.ts")],
+        "test/h2.ts": [entry("test/two-hops.test.ts"), entry("test/imports.test.ts")],
+        "src/core/a.ts": [entry("test/imports.test.ts")],
+      },
+    );
+    // imports.test.ts: 1 as an importer (not 3 through the helpers); s0 and one-hop: 2; two-hops: 3.
+    assert.deepEqual((await testsFor(g, "r", TARGET)).tests, [
+      "test/imports.test.ts",
+      "test/one-hop.test.ts",
+      "test/sa.test.ts",
+      "test/two-hops.test.ts",
+    ]);
+  });
+
+  test("tests are searched past depth; dependents and possible callers stay within it", async () => {
+    const g = new Layered(chain(7, [spec("end")]));
+    const r = await impact(g, "r", TARGET, 3);
+    assert.deepEqual(r.tests, ["test/send.test.ts"]);
+    assert.deepEqual([r.summary.depthLimited, r.summary.truncated, r.testsTruncated], [true, false, false]);
+    assert.deepEqual([r.summary.directDependents, r.summary.transitiveDependents, r.summary.files], [1, 3, 3]);
+    assert.deepEqual(
+      r.byFile.map((f) => f.file),
+      ["src/p1.ts", "src/p2.ts", "src/p3.ts"],
+    );
+    assert.deepEqual(r.summary.modules, ["src"]);
+    assert.deepEqual(g.asked, ["t", "p1", "p2", "p3"]);
+    assert.deepEqual((await testsFor(g, "r", TARGET)).tests, ["test/send.test.ts"]);
+    assert.deepEqual((await estimateChange(g, "r", TARGET)).testsToRun, ["test/send.test.ts"]);
+  });
+
+  test("depthLimited only when a dependent exists beyond depth", async () => {
+    const exact = new Layered(chain(2, [prod(3)]));
+    assert.equal((await impact(exact, "r", TARGET, 3)).summary.depthLimited, false);
+    assert.equal((await impact(exact, "r", TARGET, 2)).summary.depthLimited, true);
+    // A cycle back to an earlier node is not a dependent beyond depth.
+    const cycle = new Layered({ t: [prod(1)], p1: [prod(1)] });
+    assert.equal((await impact(cycle, "r", TARGET, 1)).summary.depthLimited, false);
+    // Nor is the File node of the target's own file.
+    const own = new Layered({ t: [prod(1)], p1: [{ ...node("own", target.file), kind: "File" }] });
+    assert.equal((await impact(own, "r", TARGET, 1)).summary.depthLimited, false);
+  });
+
+  const noTest = "no test reaches the targets";
+  const cutReason = "no test found before the search limit";
+  const many = (n: number) => Array.from({ length: n }, (_, i) => prod(i + 10));
+
+  test("a graph over MAX_VISITED never claims that no test reaches the targets", async () => {
+    // Cut within depth.
+    const near = await all(new Layered({ t: many(MAX_VISITED) }));
+    assert.deepEqual([near.impact.summary.truncated, near.impact.testsTruncated], [true, true]);
+    assert.equal(near.impact.summary.depthLimited, false);
+    assert.equal(near.testsFor.truncated, true);
+    // Cut beyond depth: what impact reports about dependents is complete, the search for tests is not.
+    const edges = { t: [prod(1)], p1: many(MAX_VISITED) };
+    const far = await all(new Layered(edges), 1);
+    assert.deepEqual(
+      [far.impact.summary.truncated, far.impact.summary.depthLimited, far.impact.testsTruncated],
+      [false, true, true],
+    );
+    assert.equal(far.impact.summary.transitiveDependents, 1);
+    assert.deepEqual([far.estimate.signals.truncated, far.estimate.testsTruncated], [false, true]);
+    for (const r of [near, far]) {
+      assert.ok(r.estimate.reasons.includes(cutReason));
+      assert.ok(!r.estimate.reasons.includes(noTest));
+    }
+    // The limit is not scored: the same dependents without the cut and with a test score the same.
+    const tested = await estimateChange(new Layered({ t: [prod(1)], p1: [spec(1)] }), "r", TARGET, 1);
+    assert.equal(far.estimate.score, tested.score);
+  });
+
+  test("visited exactly up to MAX_VISITED with nothing left is not a cut", async () => {
+    const r = await all(new Layered({ t: many(MAX_VISITED - 1) }));
+    assert.deepEqual([r.impact.summary.truncated, r.impact.testsTruncated], [false, false]);
+    assert.ok(r.estimate.reasons.includes(noTest));
+  });
+
+  test("a node past MAX_VISITED right after depth is a real dependent beyond it", async () => {
+    const g = new Layered({ t: many(MAX_VISITED - 1), p10: [prod(1)] });
+    const r = await impact(g, "r", TARGET, 1);
+    assert.deepEqual([r.summary.truncated, r.summary.depthLimited, r.testsTruncated], [false, true, true]);
+  });
+
+  test("a full store page cuts the search for tests, at any hop and in the importers", async () => {
+    const page = <T>(n: number, row: T) => Array.from({ length: n }, () => row);
+    const hop = await impact(new Layered({ t: [prod(1)], p1: page(MAX_VISITED * 2, spec(1)) }), "r", TARGET, 1);
+    assert.deepEqual([hop.summary.truncated, hop.testsTruncated], [false, true]);
+    const entry = { file: "test/x.test.ts", isTest: true, testEntry: true };
+    const direct = await testsFor(new Layered({}, { "src/core/a.ts": page(MAX_VISITED, entry) }), "r", TARGET);
+    assert.deepEqual([direct.total, direct.truncated], [1, true]);
+    const helper = { ...node("h", "test/h.ts", true), testEntry: false };
+    const viaHelper = await testsFor(
+      new Layered({ t: [helper] }, { "test/h.ts": page(MAX_VISITED, entry) }),
+      "r",
+      TARGET,
+    );
+    assert.deepEqual([viaHelper.total, viaHelper.truncated], [1, true]);
+  });
+});
+
+describe("file targets", () => {
+  const file: EntityRow = { id: "F", kind: "File", file: "src/core/a.ts", qname: "a.ts", loc: 100, module: "src/core" };
+  const entity = (id: string, cc: number, exported: boolean): EntityRow => ({
+    ...target,
+    id,
+    qname: id,
+    cc,
+    exported,
+    loc: 10,
+  });
+  const declared = [entity("t", 25, true), entity("u", 3, true), entity("v", 40, false)];
+
+  class Declaring extends ScriptedReader {
+    asked: string[][] = [];
+    async fileNode() {
+      return [file];
+    }
+    async idsInFiles(_r: string, files: string[]) {
+      return files.includes(file.file) ? [file.id, ...declared.map((e) => e.id)] : [];
+    }
+    async entitiesIn(_r: string, files: string[]) {
+      this.asked.push(files);
+      return declared.filter((e) => files.includes(e.file));
+    }
+  }
+  const reader = () => new Declaring({ target: declared[0], dependents: [dep(1, "src/api")] });
+
+  test("complexity is the maximum and exports are counted over the entities of the file", async () => {
+    const g = reader();
+    const r = await estimateChange(g, "r", [{ path: file.file }]);
+    assert.deepEqual(
+      [r.signals.targets, r.signals.targetLoc, r.signals.maxCyclomatic, r.signals.exportedTargets],
+      [1, 100, 40, 2],
+    );
+    assert.deepEqual(g.asked, [[file.file]]);
+    assert.ok(r.reasons.includes("very complex target (cyclomatic 40)"));
+    assert.ok(r.reasons.includes("exported API used across modules"));
+    assert.deepEqual(
+      r.signals.crossModule,
+      (await estimateChange(g, "r", [{ path: file.file, name: "t" }])).signals.crossModule,
+    );
+  });
+
+  test("a file and one of its own entities count nothing twice", async () => {
+    const r = await estimateChange(reader(), "r", [{ path: file.file }, { path: file.file, name: "t" }]);
+    assert.deepEqual(
+      [r.signals.targets, r.signals.targetLoc, r.signals.maxCyclomatic, r.signals.exportedTargets],
+      [2, 10, 40, 2],
+    );
+  });
+});
+
+describe("hidden coupling against the full lists", () => {
+  const TARGET = [{ path: "src/core/a.ts", name: "f" }];
+  const coupled = (file: string) => [{ file, coChanges: 4 }];
+
+  test("75 dependents: co-change with the last one is not hidden, and impact still caps its list", async () => {
+    const dependents = Array.from({ length: 75 }, (_, i) => dep(100 + i, "src/api"));
+    const last = "src/api/f174.ts";
+    const g = new ScriptedReader({ target, dependents, coupling: coupled(last) });
+    const r = await impact(g, "r", TARGET);
+    assert.equal(r.byFile.length, LIST_CAP);
+    assert.equal(r.summary.files, 75);
+    assert.equal(
+      r.byFile.some((f) => f.file === last),
+      false,
+    );
+    assert.deepEqual((await estimateChange(g, "r", TARGET)).signals.hiddenCoupling, []);
+  });
+
+  test("75 importers: the last one is linked and all of them are counted", async () => {
+    const importers = Array.from({ length: 75 }, (_, i) => ({
+      file: `src/api/i${100 + i}.ts`,
+      isTest: false,
+      testEntry: false,
+    }));
+    const g = new ScriptedReader({ target, dependents: [], importers, coupling: coupled("src/api/i174.ts") });
+    assert.equal((await impact(g, "r", TARGET)).importerFiles.length, LIST_CAP);
+    const e = await estimateChange(g, "r", TARGET);
+    assert.deepEqual(e.signals.hiddenCoupling, []);
+    assert.ok(e.reasons.includes("75 dependent files (>15)"));
+  });
+
+  test("a test found beyond depth is linked, even past the test cap", async () => {
+    const chain: Record<string, EntityRow[]> = {
+      t: [dep(1, "src/api")],
+      d1: [dep(2, "src/api")],
+      d2: Array.from({ length: TEST_CAP + 1 }, (_, i) => dep(1000 + i, "src/api", true)),
+    };
+    class Deep extends ScriptedReader {
+      async neighbors(_r: string, ids: string[]): Promise<Neighbor[]> {
+        return ids.flatMap((id) => (chain[id] ?? []).map((n) => ({ ...n, via: "CALLS" })));
+      }
+    }
+    const g = new Deep({ target, dependents: [], coupling: coupled(`test/t${1000 + TEST_CAP}.ts`) });
+    const e = await estimateChange(g, "r", TARGET, 1);
+    assert.equal(e.testsToRun.length, TEST_CAP);
+    assert.equal(e.testsToRun.includes(`test/t${1000 + TEST_CAP}.ts`), false);
+    assert.deepEqual([e.testsTotal, e.testsTruncated], [TEST_CAP + 1, true]);
+    assert.deepEqual(e.signals.hiddenCoupling, []);
+  });
+
+  test("a reached helper replaced by the entries importing it is linked too", async () => {
+    const helper = { ...dep(1, "test", true), file: "test/helpers.ts", testEntry: false };
+    const chain: Record<string, EntityRow[]> = { t: [dep(2, "src/api")], d2: [helper] };
+    class Helped extends ScriptedReader {
+      async neighbors(_r: string, ids: string[]): Promise<Neighbor[]> {
+        return ids.flatMap((id) => (chain[id] ?? []).map((n) => ({ ...n, via: "CALLS" })));
+      }
+      async importersOf(_r: string, files: string[]) {
+        return files.includes("test/helpers.ts") ? [{ file: "test/a.test.ts", isTest: true, testEntry: true }] : [];
+      }
+    }
+    const coupling = [...coupled("test/helpers.ts"), ...coupled("test/a.test.ts"), ...coupled("docs/x.ts")];
+    const e = await estimateChange(new Helped({ target, dependents: [], coupling }), "r", TARGET, 1);
+    assert.deepEqual(e.testsToRun, ["test/a.test.ts"]);
+    assert.deepEqual(e.signals.hiddenCoupling, coupled("docs/x.ts"));
   });
 });
 
@@ -372,6 +720,6 @@ describe("cypherRead and store identity", () => {
 
   test("storeKey identifies the target and the projection version", () => {
     assert.equal(storeKey(undefined), null);
-    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p4");
+    assert.equal(storeKey({ kind: "ladybug", dir: "/d" }), "ladybug:/d#p5");
   });
 });

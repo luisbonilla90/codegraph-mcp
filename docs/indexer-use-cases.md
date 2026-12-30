@@ -69,7 +69,8 @@ Nodo `Import` + link `ImportSource` al archivo destino:
 - Callbacks: `arr.map(fn)` cuenta como referencia, no como llamada (decidirlo).
 - Shadowing: un `foo` local que oculta al importado resuelve al local.
 - Dos funciones con el mismo nombre en archivos distintos: cada llamada apunta a la correcta. Este es el caso que el binario actual probablemente falla.
-- Llamada a método de una instancia sin tipo conocido: link por nombre marcado como `data.resolved: false`, o se omite.
+- Llamada a método de una instancia sin tipo conocido: link `MayCall` por nombre, aparte de `Call`, o ninguno (nombre
+  estándar o más de 8 candidatos). Ver `docs/stories/004-inferred-calls.md`.
 - Recursión: `f → f`.
 - Optional call `a?.()` y tagged templates.
 
@@ -83,14 +84,27 @@ Nodo `Import` + link `ImportSource` al archivo destino:
 ## 7. Python (tree-sitter)
 
 > Alcance v1: `docs/stories/001-python-support.md`. Lo no listado en la story (p. ej. `from ..pkg import *` ligando
-> nombres, re-exports por `__init__`, llamadas sin tipos como `x.m()`) queda fuera de v1.
+> nombres, re-exports por `__init__`, inferencia de tipos) queda fuera de v1. Los tipos que el código declara se
+> resuelven desde `docs/stories/010-python-simple-types.md` (ver más abajo).
 
 - `def`, `async def`, `class`, métodos y funciones anidadas.
 - Decoradores (`@property`, `@staticmethod`) con un rango consistente.
 - `import a`, `import a.b as c`, `from x import y`, `from . import z`, `from ..pkg import *` (la arista se emite; los nombres no se ligan).
 - Resolución de imports relativos y de paquetes (`__init__.py`); raíces: el repo y `src/`.
 - `class A(B, C)` da dos `Inheritance`; `class A(metaclass=M)` no cuenta.
-- Llamadas: `f()`, `self.m()`, `cls.m()`, `super().m()`, `mod.f()`, `Clase()`. Sin tipos: `x.m()`, `self.a.m()` y parámetros llamados quedan sin resolver.
+- Llamadas: `f()`, `self.m()`, `cls.m()`, `super().m()`, `mod.f()`, `Clase()`. Los parámetros llamados quedan sin resolver.
+- Tipo del receptor, solo cuando el código lo dice: `x.m()` y `self.a.m()` dan `Call` con anotación (`Gate`,
+  `Gate | None`, `Optional[Gate]`, `"Gate"`), constructor (`x = Gate()`, `Gate().m()`), `with Gate() as x` si
+  `__enter__` devuelve `self` (no `async with`), o `self.a = p` con `p` anotado. El método debe ser un método (no una
+  property ni un atributo) de la clase o de sus bases. En otro caso la llamada queda como antes (`MayCall` por nombre).
+  - Sin análisis de flujo: un nombre tiene un tipo en toda la función (un atributo, en toda la clase) o ninguno. Dos
+    tipos o cualquier ligadura que no se entiende (`for`, desempaquetado, walrus, `+=`, `global`, `nonlocal`,
+    `except as`, `del`, `lambda`, `match`) lo dejan sin tipo. `None` no cuenta.
+  - Atributos: cuentan las asignaciones `self.a` / `cls.a` de todos los métodos y las del cuerpo de la clase
+    (anotaciones como `a: Gate` incluidas), en la clase y sus bases. Una subclase no da tipo a su base, solo puede
+    contradecirlo (las subclases de archivos de test no cuentan para una clase de producción).
+  - Las asignaciones desde fuera de la clase (`obj.a = ...`, `setattr`) no se leen: el tipo es el que declara la clase.
+  - Sin tipo: clases `Protocol`, genéricos, uniones, tipos de retorno, `isinstance` y archivos con errores de sintaxis.
 - `if __name__ == "__main__":` con sus llamadas en el top-level.
 - Errores de sintaxis: indexado parcial, sin abortar.
 
@@ -151,7 +165,7 @@ Nodo `Import` + link `ImportSource` al archivo destino:
 
 - `list_file_entities`: resultado ordenado por `start`, `end`, `name`.
 - `list_entity_relationships`: con varias entidades del mismo nombre en el archivo (por ejemplo dos `run`), devuelve las de todas, o pide desambiguar con línea (decidirlo).
-- Mensajes de error estables: `File not found`, `Entity not found`, `Index not found`, `Index file is malformed`.
+- Mensajes de error estables: `File not found`, `Not indexed`, `Entity not found`, `Index not found`, `Index file is malformed`.
 - Tras reindexar, las consultas ven los datos nuevos (sin caché vieja).
 
 ## 15. Golden tests
