@@ -707,7 +707,7 @@ describe("python test flags", () => {
     };
     await call("index", {});
     const out = await call("tests_for", { path: "core.py" });
-    assert.deepEqual(JSON.parse(out), ["conftest.py", "test_core.py", "test_via.py"]);
+    assert.deepEqual(JSON.parse(out).tests, ["conftest.py", "test_core.py", "test_via.py"]);
   });
 });
 

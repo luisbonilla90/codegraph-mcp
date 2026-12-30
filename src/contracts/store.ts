@@ -70,6 +70,8 @@ export interface GraphReader {
   entitiesNamed(repo: string, file: string, name: string): Promise<EntityRow[]>;
   /** The File node for `file` (empty when missing). */
   fileNode(repo: string, file: string): Promise<EntityRow[]>;
+  /** Entities (not files or folders) declared in `files`; ordered by file, start, qualified name, id. */
+  entitiesIn(repo: string, files: string[]): Promise<EntityRow[]>;
   /** Ids of every node located in `files`. */
   idsInFiles(repo: string, files: string[]): Promise<string[]>;
   /**
