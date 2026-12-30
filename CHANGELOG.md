@@ -2,18 +2,14 @@
 
 ## 0.4.0
 
-- Fix: moving a file no longer drops its git history. Renames are followed (`git log -M`), so commits made under earlier
-  names count for the current one; a move with no line changed counts neither as a commit nor for co-change. Paths with
-  spaces, tabs, newlines or non-ASCII characters now get their history too; stores are reloaded once.
-- Faster re-index: a running process reads the git history again only when HEAD, the UTC day or the repository's git
-  settings change (about 1 s less per re-index on a repo of 700 files). The 180-day window now starts at midnight UTC.
-- Python: `x.m()` and `self.a.m()` are `Call` links, no longer only `MayCall`, when the code states the class of the
-  receiver (annotation, constructor, `with`), so `impact`, `tests_for` and `dependencies` follow them; existing indexes
-  are rebuilt once.
 - **Breaking:** `tests_for` answers `{ tests, total, truncated }` instead of a list; read `.tests`.
 - Test lists are no longer cut silently: tests are searched over the whole call graph (not only up to `depth`), listed
   closest first, capped at 200 instead of 60, and `impact`, `estimate_change` and `diff_vs_base` add `testsTotal` and
   `testsTruncated`. In `diff_vs_base` a cut also sets `truncated`.
+- Fix: `estimate_change` on a whole file took no complexity or exports from it, so a file could score below one of its
+  own functions; `maxCyclomatic` and `exportedTargets` now come from the entities of the file.
+- Fix: `estimate_change` could report as `hiddenCoupling` a file linked in code that was past the cap of a list, or a test
+  found beyond `depth`; it now compares against every dependent, importer and test found, and counts every importer.
 - A path left out of the index by a rule answers `Not indexed: <path> (<reason>)` instead of `File not found` (or
   `Entity not found`), for paths inside the root only.
 - `diff_vs_base`: an automatically picked base that shares no history with `HEAD` is skipped for the next default name;
@@ -21,10 +17,6 @@
 - A file that disappears from a worktree during a call gives `the worktree changed while being examined; retry`
   instead of a raw file error.
 - Every `error` and `guard.reject` log event of a tool carries a `code`.
-- Fix: `estimate_change` on a whole file took no complexity or exports from it, so a file could score below one of its
-  own functions; `maxCyclomatic` and `exportedTargets` now come from the entities of the file.
-- Fix: `estimate_change` could report as `hiddenCoupling` a file linked in code that was past the cap of a list, or a test
-  found beyond `depth`; it now compares against every dependent, importer and test found, and counts every importer.
 - `impact` adds `summary.depthLimited`: there are dependents beyond `depth`.
 - `impact` adds `possibleCallers.excluded`: targets for which calls by name were not inferred (`common-name` or
   `many-candidates`), so no possible callers is not proof; existing indexes are rebuilt once.
@@ -34,10 +26,17 @@
 - Python: `x.m()` and `self.a.m()` are `Call` links, no longer only `MayCall`, when the code states the class of the
   receiver (annotation, constructor, `with`), so `impact`, `tests_for` and `dependencies` follow them; existing indexes
   are rebuilt once.
+- Fix: moving a file no longer drops its git history. Renames are followed (`git log -M`), so commits made under earlier
+  names count for the current one; a move with no line changed counts neither as a commit nor for co-change. Paths with
+  spaces, tabs, newlines or non-ASCII characters now get their history too; stores are reloaded once.
+- Faster re-index: a running process reads the git history again only when HEAD, the UTC day or the repository's git
+  settings change (about 1 s less per re-index on a repo of 700 files). The 180-day window now starts at midnight UTC.
 - Fix: queries no longer answer from an outdated graph after a failed re-index or an edit: a freshness check is now
   reused only after a success, for 250 ms (was 2 s) counted from when the files were read.
   A re-index that failed or was killed, and `--index-only`, are followed by a new re-index, also when the files are
   back as they were; until then a failed one reports `commit` and `dirty` as null.
+- Faster graph loading: the store is bulk-loaded with `COPY` from private CSV files, removed after the load (about 2 s
+  less per index on a repo of 700 files, with half the peak memory). The graph is the same.
 - Every tool takes an optional `worktree` (absolute path of a registered git worktree of the repo), with its own index
   under `$CODEGRAPH_HOME/worktrees/`.
 - Answers sent to MCP clients start with a `codegraph: {...}` line naming the root, branch and commit examined; a client

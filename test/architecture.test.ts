@@ -62,6 +62,7 @@ const LAYERS: Record<Layer, Record<string, string[]>> = {
   access: {
     "graph-store": [
       "access/graph-store/ladybug.ts",
+      "access/graph-store/csv.ts",
       "access/graph-store/stores.ts",
       "access/graph-store/projection.ts",
       "access/graph-store/query-guard.ts",
